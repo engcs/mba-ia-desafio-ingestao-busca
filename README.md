@@ -121,34 +121,82 @@ Faça um fork do repositório para utilizar a estrutura abaixo: https://github.c
 └── README.md             # Instruções de execução
 ```
 
-## VirtualEnv para Python
+## Configuração do ambiente Python
 
-Crie e ative um ambiente virtual antes de instalar dependências:
+A versão recomendada para este projeto é Python 3.11.14. As dependências estão fixadas em `requirements.txt`.
 
+### Recomendado — uv (Windows/PowerShell)
+
+Instale o [uv](https://docs.astral.sh/uv/getting-started/installation/) e execute os comandos na raiz do projeto:
+
+```powershell
+uv venv --python 3.11.14 venv
+uv pip install --python .\venv\Scripts\python.exe -r requirements.txt
 ```
-python3 -m venv venv
+
+Não é necessário ativar o ambiente: os comandos abaixo chamam diretamente o Python dentro de `venv`.
+
+### Alternativa — pip e venv (Windows/PowerShell)
+
+Com Python 3.11 instalado:
+
+```powershell
+py -3.11 -m venv venv
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+### Linux/macOS
+
+Com Python 3.11 instalado:
+
+```bash
+python3.11 -m venv venv
 source venv/bin/activate
+python -m pip install -r requirements.txt
 ```
+
+## Configuração do `.env`
+
+Crie o arquivo local a partir do template:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Preencha no `.env` as chaves e configurações necessárias para o provedor e os modelos escolhidos, a URL do banco, o nome da collection e o caminho do PDF. Não versione esse arquivo nem compartilhe chaves de API. O `.gitignore` já exclui `.env`.
 
 ## Ordem de execução
 
-1. Subir o banco de dados:
+1. Suba o banco de dados:
 
-```
-docker compose up -d
-```
+   ```powershell
+   docker compose up -d
+   docker compose ps
+   ```
 
-2. Executar ingestão do PDF:
+2. Confirme que a extensão pgVector está instalada no banco `rag`:
 
-```
-python src/ingest.py
-```
+   ```powershell
+   docker exec postgres_rag psql -U postgres -d rag -c "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') AS pgvector_instalado;"
+   ```
 
-3. Rodar o chat:
+   O resultado esperado é `t`. Se retornar `f`, resolva a instalação da extensão antes de executar a ingestão.
 
-```
-python src/chat.py
-```
+3. Execute a ingestão do PDF:
+
+   ```powershell
+   .\venv\Scripts\python.exe src\ingest.py
+   ```
+
+4. Inicie o chat no terminal:
+
+   ```powershell
+   .\venv\Scripts\python.exe src\chat.py
+   ```
+
+   No Linux/macOS, use `venv/bin/python` no lugar de `.\venv\Scripts\python.exe`.
+
+> **Estado da implementação:** os comandos de ingestão e chat descrevem o fluxo esperado; as funções correspondentes ainda precisam ser implementadas e validadas.
 
 ## Entregável
 
