@@ -1,0 +1,18 @@
+[project]
+name = "mba-ia-desafio-ingestao-busca"
+version = "0.1.0"
+description = "Desafio MBA: ingestão e busca semântica em documentos PDF."
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "langchain==0.3.27",
+    "langchain-community==0.3.27",
+    "langchain-google-genai==2.1.9",
+    "langchain-openai==0.3.30",
+    "langchain-postgres==0.0.15",
+    "langchain-text-splitters==0.3.9",
+    "pypdf==6.0.0",
+    "python-dotenv==1.1.1",
+]
+
+[tool.uv]
+package = false

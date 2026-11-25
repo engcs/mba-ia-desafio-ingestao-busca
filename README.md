@@ -111,7 +111,10 @@ Faça um fork do repositório para utilizar a estrutura abaixo: https://github.c
 
 ```
 ├── docker-compose.yml
-├── requirements.txt      # Dependências
+├── .python-version       # Python 3.11.14
+├── pyproject.toml        # Projeto e dependências diretas
+├── uv.lock               # Versões resolvidas e fixadas
+├── requirements.txt      # Export gerado do uv.lock
 ├── .env.example          # Template das variáveis de ambiente
 ├── src/
 │   ├── ingest.py         # Script de ingestão do PDF
@@ -123,36 +126,42 @@ Faça um fork do repositório para utilizar a estrutura abaixo: https://github.c
 
 ## Configuração do ambiente Python
 
-A versão recomendada para este projeto é Python 3.11.14. As dependências estão fixadas em `requirements.txt`.
+O fluxo recomendado é usar **uv**. O projeto usa Python 3.11.14, indicado em `.python-version`; as dependências diretas estão declaradas em `pyproject.toml` e todas as versões resolvidas estão fixadas em `uv.lock`.
 
-### Recomendado — uv (Windows/PowerShell)
+### Recomendado — uv
 
-Instale o [uv](https://docs.astral.sh/uv/getting-started/installation/) e execute os comandos na raiz do projeto:
+Instale o [uv](https://docs.astral.sh/uv/getting-started/installation/). Na raiz do projeto, instale a versão de Python definida e sincronize o ambiente:
 
 ```powershell
-uv venv --python 3.11.14 venv
-uv pip install --python .\venv\Scripts\python.exe -r requirements.txt
+uv python install 3.11.14
+uv sync --locked
 ```
 
-Não é necessário ativar o ambiente: os comandos abaixo chamam diretamente o Python dentro de `venv`.
+`uv sync --locked` cria e atualiza `.venv` usando as versões do lockfile e falha se `pyproject.toml` e `uv.lock` estiverem dessincronizados. Execute os scripts com `uv run --locked`, sem ativar o ambiente virtual.
 
-### Alternativa — pip e venv (Windows/PowerShell)
+### Alternativa — pip e venv
 
-Com Python 3.11 instalado:
+`requirements.txt` é exportado do `uv.lock`, então pode ser usado como alternativa com pip. Não edite esse arquivo manualmente. Com Python 3.11.14 instalado, crie e ative o ambiente e instale as dependências:
 
 ```powershell
 py -3.11 -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
-### Linux/macOS
-
-Com Python 3.11 instalado:
+No Linux/macOS, use:
 
 ```bash
 python3.11 -m venv venv
 source venv/bin/activate
 python -m pip install -r requirements.txt
+```
+
+Ao alterar dependências, atualize o lockfile e regenere `requirements.txt`:
+
+```console
+uv lock
+uv export --locked --format requirements.txt --no-emit-project --output-file requirements.txt
 ```
 
 ## Configuração do `.env`
@@ -184,17 +193,19 @@ Preencha no `.env` as chaves e configurações necessárias para o provedor e os
 
 3. Execute a ingestão do PDF:
 
-   ```powershell
-   .\venv\Scripts\python.exe src\ingest.py
+   ```console
+   uv run --locked python src/ingest.py
    ```
+
+   Com a alternativa pip e o ambiente ativado, use `python src/ingest.py`.
 
 4. Inicie o chat no terminal:
 
-   ```powershell
-   .\venv\Scripts\python.exe src\chat.py
+   ```console
+   uv run --locked python src/chat.py
    ```
 
-   No Linux/macOS, use `venv/bin/python` no lugar de `.\venv\Scripts\python.exe`.
+   Com a alternativa pip e o ambiente ativado, use `python src/chat.py`.
 
 > **Estado da implementação:** os comandos de ingestão e chat descrevem o fluxo esperado; as funções correspondentes ainda precisam ser implementadas e validadas.
 
