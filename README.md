@@ -183,13 +183,13 @@ Preencha no `.env` as chaves e configurações necessárias para o provedor e os
    docker compose ps
    ```
 
-2. Confirme que a extensão pgVector está instalada no banco `rag`:
+2. O serviço `bootstrap_vector_ext` instala pgVector automaticamente no banco `rag` depois que o PostgreSQL fica saudável. Confirme que a extensão foi instalada:
 
    ```powershell
    docker exec postgres_rag psql -U postgres -d rag -c "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') AS pgvector_instalado;"
    ```
 
-   O resultado esperado é `t`. Se retornar `f`, resolva a instalação da extensão antes de executar a ingestão.
+   O resultado esperado é `t`. Se retornar `f`, consulte os logs com `docker compose logs bootstrap_vector_ext` e resolva a instalação antes de executar a ingestão.
 
 3. Execute a ingestão do PDF:
 
