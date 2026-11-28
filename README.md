@@ -222,6 +222,10 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
 > **Estado da implementação:** os comandos de ingestão e chat descrevem o fluxo esperado; as funções correspondentes ainda precisam ser implementadas e validadas.
 
+## Decisões arquiteturais
+
+As decisões arquiteturais relevantes são registradas como ADRs no [índice de decisões](docs/adr/README.md).
+
 ## Entregável
 
 Repositório público no GitHub contendo todo o código-fonte e README com instruções claras de execução do projeto.
