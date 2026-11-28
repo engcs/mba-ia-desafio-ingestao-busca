@@ -46,14 +46,25 @@ RESPOSTA: Não tenho informações necessárias para responder sua pergunta.
 
 ## Gemini
 
-- Crie uma API Key da Google.
+- Crie uma chave da API do Gemini no [Google AI Studio](https://aistudio.google.com/apikey).
 - Você vai precisar de um modelo de embeddings e de um modelo de LLM para responder. Consulte a documentação oficial do Google para ver os modelos disponíveis.
 
-Os limites de requisições gratuitas dos modelos podem mudar com frequência. Para informações atualizadas, consulte a documentação oficial do Google.
+Os limites e os modelos disponíveis na faixa gratuita podem mudar. Consulte a [documentação de preços do Gemini API](https://ai.google.dev/gemini-api/docs/pricing) antes de usar.
 
 ## Escolha dos modelos
 
 Este desafio não fixa modelos. Nomes e versões mudam com frequência e alguns são descontinuados, então faz parte do desafio consultar a documentação oficial do provedor que você escolher, ver quais modelos estão disponíveis no momento e selecionar os que atendem ao objetivo. Para o volume deste desafio, os modelos mais leves e baratos de cada provedor são suficientes.
+
+### Seleção atual deste projeto
+
+Este projeto utilizará:
+
+- **LLM:** `gemini-3.5-flash-lite`
+- **Embeddings:** `gemini-embedding-001`
+
+Na documentação consultada, os dois modelos têm uso disponível na faixa gratuita. Isso está sujeito aos limites, à disponibilidade e às condições vigentes para o projeto Google Cloud associado à chave; não representa uso ilimitado nem uma garantia permanente de gratuidade. Consulte os [preços e limites atuais](https://ai.google.dev/gemini-api/docs/pricing), a página do modelo de [embeddings](https://ai.google.dev/gemini-api/docs/models/gemini-embedding-001) e as [condições do serviço](https://ai.google.dev/gemini-api/docs/terms).
+
+**Privacidade:** segundo a documentação do Google, o conteúdo enviado na faixa gratuita pode ser usado para melhorar os produtos do Google. Não envie documentos confidenciais nessa modalidade sem antes avaliar as condições aplicáveis. A documentação de preços diferencia esse tratamento na faixa paga.
 
 Atenção: modelos de embedding diferentes geram vetores com dimensões diferentes. A tabela de vetores é criada na primeira ingestão, já com a dimensão do modelo que você escolheu. Se você trocar de modelo de embeddings depois disso, a ingestão passa a falhar por incompatibilidade de dimensão. Nesse caso é responsabilidade sua apagar a collection existente (ou o volume do banco) e refazer a ingestão do zero com o novo modelo.
 
@@ -172,7 +183,9 @@ Crie o arquivo local a partir do template:
 Copy-Item .env.example .env
 ```
 
-Preencha no `.env` as chaves e configurações necessárias para o provedor e os modelos escolhidos, a URL do banco, o nome da collection e o caminho do PDF. Não versione esse arquivo nem compartilhe chaves de API. O `.gitignore` já exclui `.env`.
+Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MODEL` e `GOOGLE_EMBEDDING_MODEL` conforme os valores do `.env.example`. A chave pode ser criada no [Google AI Studio](https://aistudio.google.com/apikey). Preencha também a URL do banco, o nome da collection e o caminho do PDF. Não versione esse arquivo nem compartilhe chaves de API. O `.gitignore` já exclui `.env`.
+
+`GOOGLE_LLM_MODEL` e `GOOGLE_EMBEDDING_MODEL` são configurações do projeto: os scripts deverão carregá-las do `.env` e passá-las aos componentes correspondentes do LangChain. A implementação desses scripts ainda está pendente.
 
 ## Ordem de execução
 
