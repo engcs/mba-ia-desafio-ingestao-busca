@@ -4,7 +4,7 @@ Este diretório registra decisões arquiteturais relevantes do projeto em docume
 
 ## Índice
 
-Os ADRs abaixo foram elaborados ou revisados retrospectivamente em 2026-11-28. Quando a data explícita da decisão não existe, registra-se a data do primeiro commit que a implementou; eventuais lacunas de motivação ou comparação ficam marcadas como pendentes, sem invalidar decisões aprovadas.
+Os ADRs abaixo foram elaborados ou revisados em 2026-11-28 e 2026-12-01. Quando a data explícita da decisão não existe, registra-se a data do primeiro commit que a implementou; eventuais lacunas de motivação ou comparação ficam marcadas como pendentes, sem invalidar decisões aprovadas.
 
 | Identificador | Decisão | Status | Data | Evidências |
 | --- | --- | --- | --- | --- |
@@ -12,6 +12,9 @@ Os ADRs abaixo foram elaborados ou revisados retrospectivamente em 2026-11-28. Q
 | [ADR-0002](0002-escopo-minimo-da-aplicacao-rag.md) | Limitar a implementação ao RAG mínimo via CLI | Accepted | 2026-11-28 | Validada; sem pendências para a diretriz |
 | [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) | Padronizar ambiente e dependências com uv, preservando pip | Accepted | 2026-11-21; formalizada em 2026-11-24 | Comparação histórica de ferramentas pendente |
 | [ADR-0004](0004-provedor-e-modelos-gemini.md) | Usar Gemini para chat e embeddings | Accepted | 2026-11-28 | Comparação de candidatos e resultados reproduzíveis pendentes |
+| [ADR-0005](0005-persistencia-inicial-com-pgvector.md) | Usar PGVector do LangChain na persistência inicial | Accepted | 2026-12-01 | Schema real do banco pendente de inspeção |
+| [ADR-0006](0006-dimensao-e-busca-vetorial.md) | Fixar embeddings em 1.536 dimensões e iniciar com busca exata | Accepted | 2026-12-01 | Integração e benchmark do projeto pendentes |
+| [ADR-0007](0007-reingestao-por-substituicao-integral.md) | Substituir integralmente a collection em cada ingestão | Accepted | 2026-12-01 | Teste de reingestão e falhas pendente |
 
 ## Como registrar uma decisão
 

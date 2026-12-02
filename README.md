@@ -66,7 +66,7 @@ Na documentação consultada, os dois modelos têm uso disponível na faixa grat
 
 **Privacidade:** segundo a documentação do Google, o conteúdo enviado na faixa gratuita pode ser usado para melhorar os produtos do Google. Não envie documentos confidenciais nessa modalidade sem antes avaliar as condições aplicáveis. A documentação de preços diferencia esse tratamento na faixa paga.
 
-Atenção: modelos de embedding diferentes geram vetores com dimensões diferentes. A tabela de vetores é criada na primeira ingestão, já com a dimensão do modelo que você escolheu. Se você trocar de modelo de embeddings depois disso, a ingestão passa a falhar por incompatibilidade de dimensão. Nesse caso é responsabilidade sua apagar a collection existente (ou o volume do banco) e refazer a ingestão do zero com o novo modelo.
+A collection deve conter vetores de um único modelo e espaço semântico. Se trocar o modelo de embeddings, recrie somente a collection dedicada e faça a ingestão completa novamente, mesmo que a dimensão dos vetores seja igual: dimensões iguais não tornam compatíveis espaços de modelos diferentes. Não apague o volume inteiro do banco para reingerir o PDF.
 
 ## Requisitos
 
@@ -225,6 +225,8 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 ## Decisões arquiteturais
 
 As decisões arquiteturais relevantes são registradas como ADRs no [índice de decisões](docs/adr/README.md).
+
+Os formatos lógico e operacional do fluxo estão nos [contratos de dados e operação](docs/contratos/README.md). O mapeamento ORM esperado ainda não foi confirmado contra o schema físico do banco; a compatibilidade do adaptador com 1.536 dimensões e os tipos de tarefa de embeddings também precisa ser validada antes de implementar o fluxo.
 
 ## Entregável
 

@@ -1,0 +1,63 @@
+# Contrato lógico de dados
+
+## Estado e escopo
+
+Este documento define a forma lógica dos dados do MVP que persistirá os chunks na collection dedicada `PG_VECTOR_COLLECTION_NAME`, usando `PGVector` de `langchain-postgres==0.0.15`.
+
+O contrato lógico está aprovado. O mapeamento abaixo é o esperado a partir do ORM da versão fixada; ele **não comprova** que as tabelas ou colunas existam no banco. O schema real permanece pendente de inspeção.
+
+## Entidades lógicas
+
+### Collection
+
+Uma collection dedicada reúne os chunks de uma ingestão do PDF configurado em `PDF_PATH`. Cada execução de ingestão substituirá integralmente o conteúdo dessa collection, conforme [ADR-0007](../adr/0007-reingestao-por-substituicao-integral.md).
+
+### Chunk
+
+Cada chunk persistido contém:
+
+| Campo lógico | Tipo e regra | Conteúdo |
+| --- | --- | --- |
+| `document` | Texto | Texto do chunk, com até 1.000 caracteres e overlap configurado de 150 caracteres entre chunks contíguos da mesma página |
+| `embedding` | Vetor de 1.536 valores Float32, normalizado em L2 | Saída de `gemini-embedding-001` com dimensionalidade solicitada de 1.536 |
+| `source` | Texto | Caminho/identificação do PDF de origem |
+| `page` | Inteiro, base zero | Página de origem produzida pelo `PyPDFLoader` |
+| `chunk_index` | Inteiro, base zero | Posição do chunk na sequência da ingestão |
+
+`source`, `page` e `chunk_index` são metadados do chunk. A aplicação deverá atribuir `chunk_index`; o splitter não o cria por conta própria. O contrato não define hash de conteúdo, ID estável de documento, tabela própria de documentos nem campos adicionais.
+
+## Mapeamento ORM esperado
+
+Com `use_jsonb=True`, o ORM de `langchain-postgres==0.0.15` define as seguintes tabelas:
+
+| Tabela ORM | Coluna | Tipo/regra esperados |
+| --- | --- | --- |
+| `langchain_pg_collection` | `uuid` | UUID, chave primária |
+| `langchain_pg_collection` | `name` | Texto, obrigatório e único |
+| `langchain_pg_collection` | `cmetadata` | JSON, opcional |
+| `langchain_pg_embedding` | `id` | Texto, chave primária; PGVector gera UUIDs em formato textual quando nenhum ID é informado |
+| `langchain_pg_embedding` | `collection_id` | UUID, referência a `langchain_pg_collection.uuid`, com exclusão em cascata |
+| `langchain_pg_embedding` | `embedding` | pgVector `vector(1536)` quando `embedding_length=1536` for configurado |
+| `langchain_pg_embedding` | `document` | Texto, anulável no mapeamento ORM |
+| `langchain_pg_embedding` | `cmetadata` | JSONB, anulável |
+
+Os metadados lógicos `source`, `page` e `chunk_index` pertencem ao objeto JSONB `cmetadata`; não são colunas SQL independentes. O ORM define um índice GIN para `cmetadata`. Isso não equivale a um índice vetorial aproximado.
+
+O comprimento `1536` deve ser passado à configuração do `PGVector` para que o tipo seja declarado como `vector(1536)` e rejeite dimensões diferentes. A extensão `vector` é instalada pelo bootstrap do Compose; o schema das tabelas é criado pela integração quando o store é inicializado, se a conta tiver permissão.
+
+## Integridade entre persistência e consulta
+
+- O modelo, a dimensão e a normalização devem ser idênticos para embeddings de chunks e de consultas.
+- A distância inicial será cosseno, sem índice HNSW ou IVFFlat.
+- Uma troca incompatível de modelo ou dimensão requer descartar o conteúdo da collection dedicada e reingeri-lo; não se devem comparar vetores de espaços incompatíveis.
+
+## Verificação pendente
+
+O daemon Docker não estava disponível durante a preparação deste documento. Portanto, não foram consultados `information_schema`, `pg_catalog`, tabelas do LangChain ou valores de `vector_dims()` no banco. O mapeamento acima é uma expectativa baseada nas classes ORM instaladas, não uma constatação do estado físico do banco.
+
+## Referências
+
+- `langchain-postgres==0.0.15`, definido em `uv.lock` e inspecionado no ambiente local.
+- [`PGVector` e seu ORM](https://github.com/langchain-ai/langchain-postgres): definição das tabelas e colunas esperadas.
+- [ADR-0005](../adr/0005-persistencia-inicial-com-pgvector.md) — decisão de persistência.
+- [ADR-0006](../adr/0006-dimensao-e-busca-vetorial.md) — dimensão e busca vetorial.
