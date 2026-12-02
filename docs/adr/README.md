@@ -4,19 +4,24 @@ Este diretório registra decisões arquiteturais relevantes do projeto em docume
 
 ## Índice
 
-Nenhum ADR de decisão foi registrado ainda.
+Os ADRs abaixo foram elaborados ou revisados retrospectivamente em 2026-11-28. Quando a data explícita da decisão não existe, registra-se a data do primeiro commit que a implementou; eventuais lacunas de motivação ou comparação ficam marcadas como pendentes, sem invalidar decisões aprovadas.
 
-| Identificador | Decisão | Status | Data |
-| --- | --- | --- | --- |
+| Identificador | Decisão | Status | Data | Evidências |
+| --- | --- | --- | --- | --- |
+| [ADR-0001](0001-gerenciamento-local-de-credenciais.md) | Manter credenciais locais fora do versionamento | Accepted | 2025-08-28 | Motivação histórica pendente |
+| [ADR-0002](0002-escopo-minimo-da-aplicacao-rag.md) | Limitar a implementação ao RAG mínimo via CLI | Accepted | 2026-11-28 | Validada; sem pendências para a diretriz |
+| [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) | Padronizar ambiente e dependências com uv, preservando pip | Accepted | 2026-11-21; formalizada em 2026-11-24 | Comparação histórica de ferramentas pendente |
+| [ADR-0004](0004-provedor-e-modelos-gemini.md) | Usar Gemini para chat e embeddings | Accepted | 2026-11-28 | Comparação de candidatos e resultados reproduzíveis pendentes |
 
 ## Como registrar uma decisão
 
 1. Escolha uma decisão arquitetural relevante e descreva uma decisão por ADR.
 2. Copie [`0000-template.md`](0000-template.md) para um novo arquivo.
 3. Use o próximo número sequencial disponível e um título curto em `kebab-case`, por exemplo: `0001-titulo-da-decisao.md`.
-4. Registre a data da decisão e mantenha o status `Proposed` enquanto a decisão estiver em discussão. Use `Accepted` somente após aprovação explícita.
-5. Inclua no ADR as alternativas e trade-offs realmente considerados. Para seções sem conteúdo aplicável, escreva `Não se aplica` e justifique brevemente; não invente alternativas, evidências ou decisões.
-6. Atualize este índice sempre que um ADR for criado ou seu status mudar.
+4. Registre a data explícita da decisão; se ela não estiver documentada, use a data do primeiro commit que implementou a decisão e cite esse commit em “Referências e evidências”.
+5. Mantenha o status `Proposed` enquanto a decisão estiver em discussão. Use `Accepted` somente após aprovação explícita.
+6. Inclua as alternativas e os trade-offs realmente considerados; quando a decisão delimitar escopo ou excluir práticas, registre também “O que não fazer”. Não invente alternativas, evidências ou decisões; lacunas devem ser marcadas como pendentes de evidências.
+7. Atualize este índice sempre que um ADR for criado ou seu status mudar.
 
 ## Numeração e nomes
 
@@ -38,9 +43,9 @@ Nenhum ADR de decisão foi registrado ainda.
 
 Um ADR aceito registra o contexto e a decisão daquele momento. Não o reescreva para acomodar uma decisão posterior. Registre a nova decisão em outro ADR, indique que ela substitui a anterior e atualize o status e os links deste índice sem alterar o conteúdo histórico do ADR aceito.
 
-## Relação com o diário de bordo
+## Escopo documental
 
-O diário de bordo registra cronologicamente o trabalho, as verificações e os próximos passos. Os ADRs registram decisões arquiteturais, seus motivos e consequências. Os dois são complementares: não use ADR como transcrição de atividades nem diário como substituto do histórico formal de decisões.
+Este diretório contém somente registros formais de decisões arquiteturais do projeto. Use ADRs para registrar decisões e suas consequências, não como histórico cronológico de atividades.
 
 ## Segurança
 

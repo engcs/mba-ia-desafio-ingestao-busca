@@ -1,11 +1,13 @@
 # ADR-NNNN: Título da decisão
 
-- **Data:** YYYY-MM-DD
+- **Data da decisão:** YYYY-MM-DD
+- **Elaborado retrospectivamente em:** YYYY-MM-DD (quando aplicável)
 - **Status:** Proposed
 
 <!--
 Status válidos: Proposed, Accepted, Rejected, Deprecated, Superseded.
 Mantenha Proposed até que a decisão seja aprovada explicitamente.
+Se a data explícita da decisão não estiver documentada, use a data do primeiro commit que a implementou e cite esse commit nas evidências.
 -->
 
 ## Contexto e problema
@@ -36,6 +38,10 @@ Mantenha Proposed até que a decisão seja aprovada explicitamente.
 ## Decisão adotada
 
 <!-- Registre a decisão. Se o status for Proposed, deixe claro que ainda é uma proposta. -->
+
+## O que não fazer (quando aplicável)
+
+<!-- Registre ações, extensões ou usos excluídos por esta decisão. Omita a seção se não acrescentar limites relevantes. -->
 
 ## Justificativa
 
