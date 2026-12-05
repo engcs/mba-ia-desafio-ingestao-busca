@@ -94,6 +94,22 @@ Não há metas aprovadas de latência, recall ou concorrência. A inclusão futu
 - [ ] Validar recuperação de até 10 resultados, resposta baseada no contexto e fallback literal quando não houver contexto suficiente.
 - [ ] Validar o fluxo ponta a ponta antes de declarar o README como instrução de uma aplicação RAG funcional.
 
+## Modos de execução da ingestão
+
+**Estado:** os três modos foram definidos para entrega incremental. Esta seção descreve o comportamento esperado, não opções já disponíveis na CLI.
+
+| Ordem | Modo | Markdown | Aprovação humana | Continuidade |
+| --- | --- | --- | --- | --- |
+| 1 | Inspeção | Obrigatório | Não solicitada pelo comando | Informa o caminho do artefato e encerra após a validação local, sem fragmentar, chamar Gemini ou acessar o banco. |
+| 2 | Supervisionado | Obrigatório | Explícita, após informar o caminho do artefato | Só continua para fragmentação, embeddings e persistência após aprovação. |
+| 3 | Automático | Habilitado por padrão, mas configurável | Não solicitada | Continua após as validações obrigatórias, sem interação. Exige seleção explícita do modo. |
+
+O modo supervisionado será o padrão do MVP quando estiver disponível. Os modos compartilham a extração e as validações, sem duplicar o pipeline. A inspeção não exige credenciais de serviços externos nem conexão com o PostgreSQL.
+
+**Controle de qualidade comum:** validar abertura, leitura, ordem das páginas e disponibilidade de texto, sinalizando páginas vazias. Uma página vazia isolada não invalida o PDF; ausência de texto utilizável interrompe a execução. Quando habilitado, o Markdown deve corresponder à extração atual em conteúdo e ordem. Um artefato idêntico pode ser reutilizado se essa correspondência for verificada na execução corrente; a mera existência do arquivo não basta. O Markdown é um artefato de inspeção, não uma entrada da fragmentação.
+
+**Interrupção segura:** falha em validação obrigatória ou, no modo supervisionado, recusa, cancelamento, falta de confirmação ou ambiente não interativo impedem o avanço. O comando informa o motivo sem gerar embeddings nem criar, excluir ou modificar dados no banco. A validação automática não substitui a conferência humana da qualidade da extração.
+
 ## Referências
 
 - [PyPDFLoader](https://python.langchain.com/docs/integrations/document_loaders/pypdfloader/): extração por página e metadados.

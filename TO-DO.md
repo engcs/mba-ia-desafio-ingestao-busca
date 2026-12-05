@@ -22,6 +22,16 @@ Registro das decisões, pré-requisitos e etapas restantes para concluir e valid
 
 ## Fase 3 — implementar o fluxo mínimo
 
+### Modos de ingestão: ordem de entrega
+
+O [contrato dos modos de ingestão](docs/contratos/operacao.md#modos-de-execução-da-ingestão) descreve os três modos planejados. Entregar e validar cada modo antes de avançar para o seguinte:
+
+1. [ ] **Modo de inspeção:** extrair e validar o PDF, gerar e verificar o Markdown da execução e informar seu caminho. Encerrar sem solicitar aprovação, gerar embeddings ou acessar o banco. Testar PDF sem texto, falhas de gravação e artefato divergente.
+2. [ ] **Modo supervisionado:** reutilizar a inspeção, apresentar o caminho do Markdown e exigir aprovação explícita antes da ingestão. Testar aprovação, reprovação, cancelamento e ausência de interação; nos três últimos casos, comprovar que não houve chamada de embeddings nem alteração da collection. Validar o fluxo completo quando a integração com embeddings e pgVector estiver disponível.
+3. [ ] **Modo automático:** somente após validar o supervisionado, oferecer execução não interativa por seleção explícita, com Markdown habilitado por padrão e configurável. Testar os dois estados da exportação e comprovar que qualquer falha obrigatória bloqueia embeddings e persistência.
+
+Os itens de integração abaixo continuam necessários ao fluxo completo, mas não bloqueiam o modo de inspeção.
+
 ### Ingestão: evolução por experimentos
 
 - [x] Implementar e testar as pré-condições iniciais da ingestão em `src/ingest.py`: verificar configurações requeridas e se `PDF_PATH` aponta para um arquivo, sem ler seu conteúdo nem acessar serviços externos (6 testes unitários aprovados).
