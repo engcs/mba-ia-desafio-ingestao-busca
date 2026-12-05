@@ -26,9 +26,9 @@ Registro das decisões, pré-requisitos e etapas restantes para concluir e valid
 
 - [x] Implementar e testar as pré-condições iniciais da ingestão em `src/ingest.py`: verificar configurações requeridas e se `PDF_PATH` aponta para um arquivo, sem ler seu conteúdo nem acessar serviços externos (6 testes unitários aprovados).
 - [x] Carregar páginas com `PyPDFLoader`, ignorar páginas em branco, preservar `source`/`page` e rejeitar PDFs sem texto extraível; os testes unitários simulados passaram.
-- [x] Confirmar a leitura local de um PDF real: 34 de 34 páginas com texto e metadados válidos. Isso não comprova a preservação de tabelas ou da ordem de leitura.
-- [ ] Experimentar chunks brutos em memória, com até 1.000 caracteres e overlap configurado de 150 dentro de cada página. Preservar `source` e `page` e atribuir `chunk_index`. Comparar as mesmas amostras no PDF visual, no texto extraído e nos chunks: uma página simples, uma com título e texto longo e, se houver, uma com tabela. Distinguir perdas de extração de cortes da divisão, sem criar arquivos nem acessar Gemini ou PostgreSQL.
-- [ ] Incorporar o chunking ao fluxo após revisar as amostras e verificar limites, ordem e metadados.
+- [x] Confirmar a leitura local de um PDF real: 34 de 34 páginas com texto e metadados válidos. A revisão visual das páginas 1, 2, 24 e 34 aprovou a extração nas amostras; isso não valida retrieval nem todas as páginas.
+- [x] Experimentar em memória o `RecursiveCharacterTextSplitter`, com `chunk_size=1000` e `chunk_overlap=150` por página: 67 chunks, comprimentos de 429 a 999 caracteres e `source`/`page` preservados em 67/67. O overlap configurado resultou em 104–149 caracteres compartilhados. A revisão visual das amostras aprovou a apresentação; não houve chamada externa nem acesso ao PostgreSQL.
+- [ ] Incorporar o chunking bruto validado a `src/ingest.py`, dividindo cada página separadamente, preservando `source`/`page` e atribuindo `chunk_index` zero-based na sequência da ingestão. Testar limites, ordem e metadados; tratar 150 como overlap configurado, não como quantidade exata garantida.
 - [ ] Gerar embeddings válidos e substituir o conteúdo da collection dedicada via PGVector.
 - [ ] Tratar e reportar falhas sem indicar sucesso quando a geração de embeddings ou a persistência falhar; manter explícito que a substituição da collection não é atômica.
 
