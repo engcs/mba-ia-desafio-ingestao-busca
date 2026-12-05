@@ -10,9 +10,13 @@ from langchain_core.documents import Document
 
 from src.ingest import (
     IngestionPreconditionError,
+    PDFChunkingError,
+    PDFIngestionResult,
     PDFLoadError,
     PDFPageLoadResult,
     REQUIRED_INGEST_ENV_VARS,
+    chunk_pdf_pages,
+    ingest_pdf,
     main,
     load_pdf_pages,
     validate_ingest_preconditions,
@@ -248,6 +252,140 @@ class PDFPageLoadingTests(unittest.TestCase):
         self.assertNotIn("private document contents", str(raised.exception))
 
 
+class PDFChunkingTests(unittest.TestCase):
+    @staticmethod
+    def page(content: str, page_number: int) -> Document:
+        return Document(
+            page_content=content,
+            metadata={
+                "source": "sample.pdf",
+                "page": page_number,
+                "page_label": str(page_number + 1),
+            },
+        )
+
+    def test_splits_pages_independently_and_preserves_global_order_metadata(
+        self,
+    ) -> None:
+        pages = [
+            self.page("A" * 1200, 0),
+            self.page("B" * 1200, 2),
+        ]
+
+        chunks = chunk_pdf_pages(pages)
+
+        self.assertGreaterEqual(len(chunks), 4)
+        self.assertEqual(
+            [chunk.metadata["chunk_index"] for chunk in chunks],
+            list(range(len(chunks))),
+        )
+        self.assertEqual(
+            [chunk.metadata["page"] for chunk in chunks],
+            sorted(chunk.metadata["page"] for chunk in chunks),
+        )
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.page_content), 1000)
+            self.assertEqual(chunk.metadata["source"], "sample.pdf")
+            self.assertEqual(
+                chunk.metadata["page_label"],
+                str(chunk.metadata["page"] + 1),
+            )
+            self.assertEqual(len(set(chunk.page_content)), 1)
+            self.assertIn(chunk.page_content[0], {"A", "B"})
+
+    def test_assigns_global_indexes_to_short_pages(self) -> None:
+        chunks = chunk_pdf_pages(
+            [self.page("First page.", 0), self.page("Second page.", 1)]
+        )
+
+        self.assertEqual(
+            [chunk.metadata["chunk_index"] for chunk in chunks],
+            [0, 1],
+        )
+        self.assertEqual(
+            [chunk.page_content for chunk in chunks],
+            ["First page.", "Second page."],
+        )
+
+    def test_returns_empty_list_when_no_pages_are_provided(self) -> None:
+        self.assertEqual(chunk_pdf_pages([]), [])
+
+    @patch("src.ingest.RecursiveCharacterTextSplitter")
+    def test_sanitizes_chunking_failure(
+        self,
+        splitter_class: MagicMock,
+    ) -> None:
+        splitter_class.return_value.split_documents.side_effect = RuntimeError(
+            "private document contents"
+        )
+
+        with self.assertRaises(PDFChunkingError) as raised:
+            chunk_pdf_pages([self.page("Private text.", 0)])
+
+        self.assertIn("RuntimeError", str(raised.exception))
+        self.assertNotIn("private document contents", str(raised.exception))
+
+    def test_ingest_pipeline_returns_pages_and_chunks(self) -> None:
+        pages = [
+            Document(
+                page_content="Page text.",
+                metadata={"source": "sample.pdf", "page": 0},
+            )
+        ]
+        chunks = [
+            Document(
+                page_content="Page text.",
+                metadata={
+                    "source": "sample.pdf",
+                    "page": 0,
+                    "chunk_index": 0,
+                },
+            )
+        ]
+        page_result = PDFPageLoadResult(total_pages=1, pages_with_text=pages)
+
+        with (
+            patch(
+                "src.ingest.validate_ingest_preconditions",
+                return_value=Path("sample.pdf"),
+            ) as validate,
+            patch("src.ingest.load_pdf_pages", return_value=page_result) as load,
+            patch("src.ingest.chunk_pdf_pages", return_value=chunks) as split,
+        ):
+            result = ingest_pdf()
+
+        self.assertEqual(
+            result,
+            PDFIngestionResult(
+                total_pages=1,
+                pages_with_text=pages,
+                chunks=chunks,
+            ),
+        )
+        validate.assert_called_once_with()
+        load.assert_called_once_with(Path("sample.pdf"))
+        split.assert_called_once_with(pages)
+
+    def test_ingest_pipeline_rejects_empty_chunk_result(self) -> None:
+        page_result = PDFPageLoadResult(
+            total_pages=1,
+            pages_with_text=[
+                Document(
+                    page_content="Page text.",
+                    metadata={"source": "sample.pdf", "page": 0},
+                )
+            ],
+        )
+
+        with (
+            patch("src.ingest.validate_ingest_preconditions"),
+            patch("src.ingest.load_pdf_pages", return_value=page_result),
+            patch("src.ingest.chunk_pdf_pages", return_value=[]),
+        ):
+            with self.assertRaisesRegex(PDFChunkingError, "não gerou chunks"):
+                ingest_pdf()
+
+
 class IngestCommandTests(unittest.TestCase):
     @patch(
         "src.ingest.ingest_pdf",
@@ -288,7 +426,25 @@ class IngestCommandTests(unittest.TestCase):
 
     @patch(
         "src.ingest.ingest_pdf",
-        return_value=PDFPageLoadResult(
+        side_effect=PDFChunkingError("Falha segura."),
+    )
+    def test_main_reports_chunking_failure(
+        self,
+        ingest_pdf: MagicMock,
+    ) -> None:
+        stderr = StringIO()
+
+        with redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as raised:
+                main()
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("Falha ao dividir o PDF", stderr.getvalue())
+        ingest_pdf.assert_called_once_with()
+
+    @patch(
+        "src.ingest.ingest_pdf",
+        return_value=PDFIngestionResult(
             total_pages=4,
             pages_with_text=[
                 Document(
@@ -296,9 +452,19 @@ class IngestCommandTests(unittest.TestCase):
                     metadata={"source": "sample.pdf", "page": 0},
                 )
             ],
+            chunks=[
+                Document(
+                    page_content="Text",
+                    metadata={
+                        "source": "sample.pdf",
+                        "page": 0,
+                        "chunk_index": 0,
+                    },
+                )
+            ],
         ),
     )
-    def test_main_reports_page_counts_without_claiming_ingestion_complete(
+    def test_main_reports_page_and_chunk_counts_without_claiming_ingestion_complete(
         self,
         ingest_pdf: MagicMock,
     ) -> None:
@@ -308,8 +474,9 @@ class IngestCommandTests(unittest.TestCase):
             main()
 
         self.assertIn("PDF carregado: 4 páginas; 1 contêm texto.", stdout.getvalue())
+        self.assertIn("Chunks brutos gerados: 1.", stdout.getvalue())
         self.assertIn(
-            "Chunking, embeddings e persistência ainda não foram executados.",
+            "Embeddings e persistência ainda não foram executados.",
             stdout.getvalue(),
         )
         ingest_pdf.assert_called_once_with()

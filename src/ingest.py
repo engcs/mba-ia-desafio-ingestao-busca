@@ -1,11 +1,16 @@
 import os
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+CHUNK_SIZE = 1000
+CHUNK_OVERLAP = 150
 
 REQUIRED_INGEST_ENV_VARS = (
     "PDF_PATH",
@@ -24,10 +29,21 @@ class PDFLoadError(ValueError):
     """Falha ao carregar páginas ou validar o texto extraído do PDF."""
 
 
+class PDFChunkingError(ValueError):
+    """Falha ao dividir o texto extraído em chunks."""
+
+
 @dataclass(frozen=True)
 class PDFPageLoadResult:
     total_pages: int
     pages_with_text: list[Document]
+
+
+@dataclass(frozen=True)
+class PDFIngestionResult:
+    total_pages: int
+    pages_with_text: list[Document]
+    chunks: list[Document]
 
 
 def validate_ingest_preconditions() -> Path:
@@ -110,10 +126,39 @@ def load_pdf_pages(pdf_path: Path) -> PDFPageLoadResult:
     )
 
 
-def ingest_pdf() -> PDFPageLoadResult:
-    """Valida a configuração e carrega o texto do PDF, sem etapas posteriores."""
+def chunk_pdf_pages(pages: Sequence[Document]) -> list[Document]:
+    """Divide cada página separadamente e atribui índice global aos chunks."""
+    try:
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=CHUNK_SIZE,
+            chunk_overlap=CHUNK_OVERLAP,
+        )
+        chunks = []
+        for page in pages:
+            for chunk in splitter.split_documents([page]):
+                chunk.metadata["chunk_index"] = len(chunks)
+                chunks.append(chunk)
+    except Exception as error:
+        raise PDFChunkingError(
+            f"Falha ao dividir o texto do PDF ({type(error).__name__})."
+        ) from None
+
+    return chunks
+
+
+def ingest_pdf() -> PDFIngestionResult:
+    """Valida, extrai e divide o PDF, sem gerar embeddings ou persistir."""
     pdf_path = validate_ingest_preconditions()
-    return load_pdf_pages(pdf_path)
+    page_result = load_pdf_pages(pdf_path)
+    chunks = chunk_pdf_pages(page_result.pages_with_text)
+    if not chunks:
+        raise PDFChunkingError("A divisão do PDF não gerou chunks.")
+
+    return PDFIngestionResult(
+        total_pages=page_result.total_pages,
+        pages_with_text=page_result.pages_with_text,
+        chunks=chunks,
+    )
 
 
 def main() -> None:
@@ -125,14 +170,18 @@ def main() -> None:
     except PDFLoadError as error:
         print(f"Falha ao carregar o PDF: {error}", file=sys.stderr)
         raise SystemExit(1) from None
+    except PDFChunkingError as error:
+        print(f"Falha ao dividir o PDF: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
 
     print(
         f"PDF carregado: {result.total_pages} páginas; "
         f"{len(result.pages_with_text)} contêm texto."
     )
     print(
-        "Chunking, embeddings e persistência ainda não foram executados."
+        f"Chunks brutos gerados: {len(result.chunks)}."
     )
+    print("Embeddings e persistência ainda não foram executados.")
 
 
 if __name__ == "__main__":
