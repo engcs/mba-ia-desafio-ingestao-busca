@@ -216,7 +216,7 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
    O resultado esperado é `t`. Se retornar `f`, consulte os logs com `docker compose logs bootstrap_vector_ext` e resolva a instalação antes de executar a ingestão.
 
-3. Valide as pré-condições iniciais da ingestão:
+3. Carregue o PDF e valide a extração de texto:
 
    ```console
    uv run --locked python src/ingest.py
@@ -224,7 +224,7 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
    Com a alternativa pip e o ambiente ativado, use `python src/ingest.py`.
 
-   Nesta etapa, o script verifica somente as configurações obrigatórias e se `PDF_PATH` aponta para um arquivo existente. Ainda não carrega nem interpreta o PDF, chama o Gemini ou conecta ao PostgreSQL.
+   O script verifica as configurações obrigatórias, carrega as páginas com `PyPDFLoader` e confirma que há texto extraível e metadados `source` e `page` válidos nas páginas com conteúdo. Páginas em branco são ignoradas sem renumerar as páginas seguintes. Esta etapa ainda não divide em chunks, chama o Gemini ou conecta ao PostgreSQL; não há OCR para PDFs digitalizados.
 
 4. Inicie o chat no terminal:
 
@@ -234,15 +234,15 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
    Com a alternativa pip e o ambiente ativado, use `python src/chat.py`.
 
-> **Validação da etapa inicial da ingestão:** seis testes unitários passaram. Para executá-los sem chamadas externas:
+> **Validação automatizada da leitura:** 16 testes de ingestão passaram, e a suíte completa passou com 33 testes. Para executar os testes de ingestão sem chamadas externas:
 >
 > ```console
 > uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
 > ```
 >
-> Esses testes simulam `load_dotenv` e usam arquivos temporários; não leem o `.env` local nem validam a leitura de um PDF real.
+> Esses testes simulam `load_dotenv` e `PyPDFLoader` e usam arquivos temporários; não leem o `.env` local nem validam um PDF real. A leitura local de um PDF ainda precisa ser confirmada com a configuração completa.
 >
-> **Estado da implementação:** o adaptador de embeddings e a validação inicial de configuração/caminho foram implementados e testados. A leitura e divisão do PDF, a persistência, a busca, o chat e o fluxo ponta a ponta ainda estão pendentes; os comandos restantes descrevem o fluxo esperado, não uma aplicação RAG já funcional.
+> **Estado da implementação:** o adaptador de embeddings e as etapas de pré-condições e leitura por página foram implementados e testados automaticamente. A leitura de um PDF real, a divisão em chunks, a persistência, a busca, o chat e o fluxo ponta a ponta ainda estão pendentes; os comandos restantes descrevem o fluxo esperado, não uma aplicação RAG já funcional.
 
 ## Decisões arquiteturais
 

@@ -2,7 +2,7 @@
 
 ## Estado e escopo
 
-Este documento define o fluxo esperado de ingestão e consulta do MVP. Os scripts ainda não implementam o fluxo completo; a validação inicial de configuração e caminho foi implementada e testada. As demais regras abaixo são contrato para orientar implementação e validação, não evidência de comportamento já executado.
+Este documento define o fluxo esperado de ingestão e consulta do MVP. Os scripts ainda não implementam o fluxo completo; as etapas de pré-condições e carregamento por página foram implementadas e cobertas por testes automatizados. As demais regras abaixo são contrato para orientar implementação e validação, não evidência de comportamento já executado.
 
 ## Ingestão
 
@@ -19,6 +19,16 @@ uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
 ```
 
 **Resultado:** seis testes aprovados. Eles simulam `load_dotenv` e usam arquivos temporários; não carregam o `.env` local nem um PDF real.
+
+### Carregamento e validação do texto extraído (implementados)
+
+`load_pdf_pages()` usa `PyPDFLoader` no modo por página. A função falha se o loader não retornar páginas ou se nenhuma página tiver texto não branco. Páginas individuais sem texto são ignoradas; as páginas restantes mantêm o conteúdo original e a numeração zero-based fornecida pelo loader.
+
+Para cada página com texto, `source` deve ser uma string não vazia e `page` deve ser um inteiro não negativo, sem preenchimento automático de metadados ausentes. Falhas do loader são apresentadas com o tipo da exceção, sem reproduzir mensagens que possam expor conteúdo. O fluxo não inclui OCR.
+
+O comando imprime somente a quantidade total de páginas e quantas contêm texto. Chunking, embeddings e persistência ainda não são executados. Dez testes adicionais cobrem o carregamento simulado e a saída do CLI; os 16 testes de ingestão e os 33 testes da suíte passaram.
+
+**Validação local pendente:** a tentativa de executar o CLI parou na pré-validação porque `PDF_PATH`, `DATABASE_URL` e `PG_VECTOR_COLLECTION_NAME` não estavam configuradas no ambiente. Nenhum PDF foi lido; Gemini e PostgreSQL não foram acessados. Depois de configurar essas variáveis localmente, executar `uv run --locked python src/ingest.py` para confirmar a contagem de páginas real.
 
 1. Carregar o PDF indicado por `PDF_PATH` com `PyPDFLoader`, no modo por página.
 2. Preservar a origem (`source`) e a página (`page`, base zero) nos metadados. A biblioteca também fornece `page_label`; ele não substitui o número de página zero-based do contrato.
@@ -69,9 +79,11 @@ O alcance destrutivo fica limitado à collection configurada. A ingestão não a
 
 Não há metas aprovadas de latência, recall ou concorrência. A inclusão futura de um índice aproximado depende de medições e revisão da decisão no ADR-0006.
 
-## Validação do adaptador e pendências antes de declarar o fluxo funcional
+## Validação do adaptador e da ingestão; pendências antes de declarar o fluxo funcional
 
 - [x] Implementar e testar a validação inicial de configuração e caminho em `src/ingest.py` (seis testes unitários; sem leitura de PDF ou chamadas externas).
+- [x] Implementar e testar o carregamento por página e a validação de texto/metadados com `PyPDFLoader` simulado (16 testes de ingestão e 33 testes totais aprovados).
+- [ ] Confirmar a leitura com o PDF real configurado; a última execução foi bloqueada por configurações locais ausentes.
 - [x] Aprovar 17 testes unitários do adaptador, incluindo dimensão, valores finitos, vetor não nulo, normalização L2, entradas vazias, preservação da ordem e tarefas presentes nos requests construídos.
 - [x] Validar com Gemini real, em uma chamada de documentos e uma de consulta, a integridade estrutural e o ranking semântico preliminar.
 - [x] Verificar no código-fonte do `langchain-postgres==0.0.15` que o PGVector usa as chamadas padrão da interface; nenhuma collection foi criada ou alterada.
