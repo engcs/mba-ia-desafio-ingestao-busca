@@ -2,9 +2,23 @@
 
 ## Estado e escopo
 
-Este documento define o fluxo esperado de ingestão e consulta do MVP. Os scripts ainda não implementam o fluxo completo; as regras abaixo são contrato para orientar implementação e validação, não evidência de comportamento já executado.
+Este documento define o fluxo esperado de ingestão e consulta do MVP. Os scripts ainda não implementam o fluxo completo; a validação inicial de configuração e caminho foi implementada e testada. As demais regras abaixo são contrato para orientar implementação e validação, não evidência de comportamento já executado.
 
 ## Ingestão
+
+### Pré-condições iniciais (implementadas)
+
+Antes de carregar o PDF, `src/ingest.py` verifica que `PDF_PATH`, `GOOGLE_API_KEY`, `GOOGLE_EMBEDDING_MODEL`, `DATABASE_URL` e `PG_VECTOR_COLLECTION_NAME` estão presentes e não vazias, e que `PDF_PATH` aponta para um arquivo existente. Caminhos relativos são interpretados em relação ao diretório de execução.
+
+Essa verificação não valida a chave com o Google, não testa a conexão ou o schema do PostgreSQL, não confirma que o arquivo seja um PDF legível e não lê seu conteúdo. Não chama Gemini nem altera o banco. `GOOGLE_LLM_MODEL` não é requisito da ingestão; será necessário no chat.
+
+Se faltar configuração, o erro informa os nomes das variáveis, nunca seus valores. A execução da etapa foi coberta por seis testes unitários:
+
+```console
+uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
+```
+
+**Resultado:** seis testes aprovados. Eles simulam `load_dotenv` e usam arquivos temporários; não carregam o `.env` local nem um PDF real.
 
 1. Carregar o PDF indicado por `PDF_PATH` com `PyPDFLoader`, no modo por página.
 2. Preservar a origem (`source`) e a página (`page`, base zero) nos metadados. A biblioteca também fornece `page_label`; ele não substitui o número de página zero-based do contrato.
@@ -57,6 +71,7 @@ Não há metas aprovadas de latência, recall ou concorrência. A inclusão futu
 
 ## Validação do adaptador e pendências antes de declarar o fluxo funcional
 
+- [x] Implementar e testar a validação inicial de configuração e caminho em `src/ingest.py` (seis testes unitários; sem leitura de PDF ou chamadas externas).
 - [x] Aprovar 17 testes unitários do adaptador, incluindo dimensão, valores finitos, vetor não nulo, normalização L2, entradas vazias, preservação da ordem e tarefas presentes nos requests construídos.
 - [x] Validar com Gemini real, em uma chamada de documentos e uma de consulta, a integridade estrutural e o ranking semântico preliminar.
 - [x] Verificar no código-fonte do `langchain-postgres==0.0.15` que o PGVector usa as chamadas padrão da interface; nenhuma collection foi criada ou alterada.

@@ -22,6 +22,7 @@ Registro das decisões, pré-requisitos e etapas restantes para concluir e valid
 
 ## Fase 3 — implementar o fluxo mínimo
 
+- [x] Implementar e testar as pré-condições iniciais da ingestão em `src/ingest.py`: verificar configurações requeridas e se `PDF_PATH` aponta para um arquivo, sem ler seu conteúdo nem acessar serviços externos (6 testes unitários aprovados).
 - [ ] Implementar `src/ingest.py` somente após concluir e validar o adaptador: carregar o PDF por página, preservar origem e página, dividir em chunks de 1.000 caracteres com overlap de 150, atribuir `chunk_index`, gerar embeddings válidos e substituir o conteúdo da collection dedicada via PGVector.
 - [ ] Implementar `src/search.py`: gerar o embedding de consulta com dimensão, normalização e tipo de tarefa corretos; recuperar até 10 resultados por cosseno e montar a solicitação com o contexto.
 - [ ] Implementar `src/chat.py`: receber perguntas pela CLI, chamar o fluxo de busca e apresentar a resposta.

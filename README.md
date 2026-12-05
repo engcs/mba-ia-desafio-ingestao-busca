@@ -216,13 +216,15 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
    O resultado esperado é `t`. Se retornar `f`, consulte os logs com `docker compose logs bootstrap_vector_ext` e resolva a instalação antes de executar a ingestão.
 
-3. Execute a ingestão do PDF:
+3. Valide as pré-condições iniciais da ingestão:
 
    ```console
    uv run --locked python src/ingest.py
    ```
 
    Com a alternativa pip e o ambiente ativado, use `python src/ingest.py`.
+
+   Nesta etapa, o script verifica somente as configurações obrigatórias e se `PDF_PATH` aponta para um arquivo existente. Ainda não carrega nem interpreta o PDF, chama o Gemini ou conecta ao PostgreSQL.
 
 4. Inicie o chat no terminal:
 
@@ -232,7 +234,15 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
    Com a alternativa pip e o ambiente ativado, use `python src/chat.py`.
 
-> **Estado da implementação:** o adaptador compartilhado de embeddings foi implementado e validado. A ingestão, a busca, o chat e o fluxo completo ainda precisam ser implementados e validados; os comandos acima descrevem o fluxo esperado, não uma aplicação RAG já funcional.
+> **Validação da etapa inicial da ingestão:** seis testes unitários passaram. Para executá-los sem chamadas externas:
+>
+> ```console
+> uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
+> ```
+>
+> Esses testes simulam `load_dotenv` e usam arquivos temporários; não leem o `.env` local nem validam a leitura de um PDF real.
+>
+> **Estado da implementação:** o adaptador de embeddings e a validação inicial de configuração/caminho foram implementados e testados. A leitura e divisão do PDF, a persistência, a busca, o chat e o fluxo ponta a ponta ainda estão pendentes; os comandos restantes descrevem o fluxo esperado, não uma aplicação RAG já funcional.
 
 ## Decisões arquiteturais
 
