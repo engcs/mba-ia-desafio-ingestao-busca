@@ -22,13 +22,26 @@ Registro das decisões, pré-requisitos e etapas restantes para concluir e valid
 
 ## Fase 3 — implementar o fluxo mínimo
 
+### Ingestão: evolução por experimentos
+
 - [x] Implementar e testar as pré-condições iniciais da ingestão em `src/ingest.py`: verificar configurações requeridas e se `PDF_PATH` aponta para um arquivo, sem ler seu conteúdo nem acessar serviços externos (6 testes unitários aprovados).
 - [x] Carregar páginas com `PyPDFLoader`, ignorar páginas em branco, preservar `source`/`page` e rejeitar PDFs sem texto extraível; os testes unitários simulados passaram.
-- [ ] Executar a leitura local do PDF configurado; a tentativa parou na pré-validação por falta de `PDF_PATH`, `DATABASE_URL` e `PG_VECTOR_COLLECTION_NAME` no ambiente.
-- [ ] Dividir páginas em chunks de 1.000 caracteres com overlap de 150, atribuir `chunk_index`, gerar embeddings válidos e substituir o conteúdo da collection dedicada via PGVector.
+- [x] Confirmar a leitura local de um PDF real: 34 de 34 páginas com texto e metadados válidos. Isso não comprova a preservação de tabelas ou da ordem de leitura.
+- [ ] Experimentar chunks brutos em memória, com até 1.000 caracteres e overlap configurado de 150 dentro de cada página. Preservar `source` e `page` e atribuir `chunk_index`. Comparar as mesmas amostras no PDF visual, no texto extraído e nos chunks: uma página simples, uma com título e texto longo e, se houver, uma com tabela. Distinguir perdas de extração de cortes da divisão, sem criar arquivos nem acessar Gemini ou PostgreSQL.
+- [ ] Incorporar o chunking ao fluxo após revisar as amostras e verificar limites, ordem e metadados.
+- [ ] Gerar embeddings válidos e substituir o conteúdo da collection dedicada via PGVector.
+- [ ] Tratar e reportar falhas sem indicar sucesso quando a geração de embeddings ou a persistência falhar; manter explícito que a substituição da collection não é atômica.
+
+**Hipóteses de evolução, sem bloquear o MVP:** avaliar cada ideia separadamente e adotá-la só se resolver um problema observado.
+
+- **Markdown:** tornar o texto revisável por uma pessoa e comparar, nas mesmas amostras, a divisão por seções com os chunks brutos.
+- **YAML front matter:** selecionar atributos úteis do documento, definir sua origem e revisão e avaliar como propagá-los aos chunks sem inventar valores.
+- **Hashes:** distinguir a versão do PDF original da versão do Markdown revisado e rastrear de onde vieram os chunks, sem pressupor indexação incremental.
+
+### Busca e chat
+
 - [ ] Implementar `src/search.py`: gerar o embedding de consulta com dimensão, normalização e tipo de tarefa corretos; recuperar até 10 resultados por cosseno e montar a solicitação com o contexto.
 - [ ] Implementar `src/chat.py`: receber perguntas pela CLI, chamar o fluxo de busca e apresentar a resposta.
-- [ ] Tratar e reportar falhas sem indicar sucesso quando a geração de embeddings ou a persistência falhar; manter explícito que a substituição da collection não é atômica.
 
 ## Fase 4 — validar o banco e o comportamento
 
