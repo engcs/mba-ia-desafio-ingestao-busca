@@ -10,27 +10,29 @@ Este documento define o fluxo esperado de ingestão e consulta do MVP. Os script
 2. Preservar a origem (`source`) e a página (`page`, base zero) nos metadados. A biblioteca também fornece `page_label`; ele não substitui o número de página zero-based do contrato.
 3. Dividir cada página em chunks de 1.000 caracteres com overlap de 150 entre chunks contíguos da mesma página, conforme o requisito do desafio. A contagem é por caracteres, não por tokens.
 4. Atribuir `chunk_index` em sequência ao longo do PDF e conservar `source` e `page` em cada chunk.
-5. Gerar embeddings de documento com `gemini-embedding-001`, solicitando 1.536 dimensões, usando o tipo de tarefa `RETRIEVAL_DOCUMENT` e normalizando manualmente cada vetor em L2.
+5. Gerar embeddings de documento com o adaptador compartilhado de `src/embeddings.py`, que solicita 1.536 dimensões, usa `RETRIEVAL_DOCUMENT`, valida os vetores e os normaliza localmente em L2, conforme o [contrato vetorial](dados.md#contrato-vetorial).
 6. Substituir o conteúdo da collection dedicada e persistir cada chunk, embedding e metadados conforme o [contrato de dados](dados.md).
 
 `PyPDFLoader` extrai texto do PDF; o fluxo não inclui OCR de páginas digitalizadas. A documentação do modelo limita cada entrada de embedding a 2.048 tokens. O limite deve ser verificado por tokens, pois 1.000 caracteres não garantem, por si só, que qualquer texto esteja abaixo desse máximo.
 
-### Dimensionalidade e tipos de tarefa
+### Adaptador, dimensionalidade e tipos de tarefa
 
-Antes da implementação funcional, deverá ser definido e testado um caminho que assegure as opções para ambos os tipos de chamada:
+O caminho aprovado é o adaptador compartilhado de `src/embeddings.py`, que implementa a interface pública `Embeddings` do LangChain por composição com `GoogleGenerativeAIEmbeddings`. O adaptador solicita explicitamente as opções nos dois métodos:
 
 - documentos: `output_dimensionality=1536` e `RETRIEVAL_DOCUMENT`;
 - perguntas: `output_dimensionality=1536` e `RETRIEVAL_QUERY`.
 
-Na versão fixada `langchain-google-genai==2.1.9`, `output_dimensionality` é argumento dos métodos individuais. O `PGVector` chama `embed_documents()` e `embed_query()` sem fornecer esse argumento; portanto, a combinação direta das interfaces não garante 1.536 dimensões. A mesma versão calcula `RETRIEVAL_QUERY` em `embed_query()`, mas não passa o valor calculado ao preparador da requisição, que pode usar `RETRIEVAL_DOCUMENT` como padrão. A forma concreta de adaptação ainda não foi aprovada nem implementada. Não se deve persistir vetores até que ambos os caminhos tenham sido verificados.
+Na versão fixada `langchain-google-genai==2.1.9`, `output_dimensionality` é argumento dos métodos individuais e a saída é devolvida sem normalização L2 automática. `embed_query()` calcula `RETRIEVAL_QUERY` numa variável local, mas chama `_prepare_request()` com o argumento original; com o tipo não configurado na instância, o preparador usa `RETRIEVAL_DOCUMENT`. A chamada direta pelo PGVector não fornece dimensão nem tipo de tarefa, por isso o adaptador centraliza e fornece os valores explicitamente.
+
+**Estado da execução em 2026-12-02:** adaptador implementado; 17 testes unitários aprovados; integração real com Gemini aprovada para dimensão, finitude, norma não nula, norma unitária e ranking semântico preliminar. O teste não utilizou PDF, PostgreSQL ou chat. Ele confirma duas chamadas aos métodos LangChain, não uma contagem de requisições HTTP ou unidades de cota. Os valores medidos estão no [relatório de validação](../validacoes/embeddings-gemini-2026-12-02.md).
 
 ### Lotes, cotas e falhas da API
 
-- O adaptador 2.1.9 divide embeddings em lotes de até 100 textos e estima um máximo de 20.000 tokens por lote com uma heurística; isso não equivale a contar tokens exatos.
-- A configuração de retry do método `batch_embed_contents` repete `ServiceUnavailable` com backoff inicial de 1 segundo, máximo de 10 segundos e multiplicador 1,3, com deadline e timeout de 60 segundos.
-- Essa política padrão não inclui erros de cota `RESOURCE_EXHAUSTED`; não há retry específico de cota ou recuperação de lote parcial implementados.
+- O adaptador delegado 2.1.9 divide embeddings de documentos em lotes de até 100 textos e estima um máximo de 20.000 tokens por lote com uma heurística; isso não equivale a contar tokens exatos.
+- O transporte Google fixado repete `ServiceUnavailable` com backoff inicial de 1 segundo, máximo de 10 segundos e multiplicador 1,3, com deadline de 60 segundos para `batch_embed_contents` e `embed_content`.
+- Essa política padrão não inclui erros de cota `RESOURCE_EXHAUSTED`; a aplicação não acrescenta retry específico de cota ou recuperação de lote parcial.
 - Limites de RPM, TPM e RPD dependem do projeto, modelo e nível de serviço e devem ser consultados no Google AI Studio. Nenhum limite fixo ou tamanho de lote adicional foi aprovado neste contrato.
-- O adaptador envolve exceções da API em `GoogleGenerativeAIError`. A falha deve ser reportada e interromper a ingestão; não se deve marcar a carga como concluída.
+- O adaptador Google envolve exceções da API em `GoogleGenerativeAIError`; o adaptador da aplicação lança `EmbeddingProviderError` com a operação e o tipo da falha, sem reproduzir a mensagem original que poderia conter dados sensíveis.
 
 ## Ciclo de vida e reexecução
 
@@ -53,14 +55,15 @@ O alcance destrutivo fica limitado à collection configurada. A ingestão não a
 
 Não há metas aprovadas de latência, recall ou concorrência. A inclusão futura de um índice aproximado depende de medições e revisão da decisão no ADR-0006.
 
-## Validação necessária antes de declarar o fluxo funcional
+## Validação do adaptador e pendências antes de declarar o fluxo funcional
 
-- Verificar, em ambiente de teste, a dimensão e a norma L2 dos embeddings de documento e de consulta.
-- Verificar o tipo de tarefa efetivamente enviado em cada chamada.
-- Confirmar o schema físico no PostgreSQL, sem presumir que o ORM o criou corretamente.
-- Validar ingestão e reingestão com uma collection de teste, incluindo comportamento diante de falhas.
-- Validar recuperação de até 10 resultados, resposta baseada no contexto e fallback literal quando não houver contexto suficiente.
-- Validar o fluxo ponta a ponta antes de atualizar o README para indicar que está funcional.
+- [x] Aprovar 17 testes unitários do adaptador, incluindo dimensão, valores finitos, vetor não nulo, normalização L2, entradas vazias, preservação da ordem e tarefas presentes nos requests construídos.
+- [x] Validar com Gemini real, em uma chamada de documentos e uma de consulta, a integridade estrutural e o ranking semântico preliminar.
+- [x] Verificar no código-fonte do `langchain-postgres==0.0.15` que o PGVector usa as chamadas padrão da interface; nenhuma collection foi criada ou alterada.
+- [ ] Confirmar o schema físico no PostgreSQL, sem presumir que o ORM o criou corretamente.
+- [ ] Validar ingestão e reingestão com uma collection de teste, incluindo comportamento diante de falhas.
+- [ ] Validar recuperação de até 10 resultados, resposta baseada no contexto e fallback literal quando não houver contexto suficiente.
+- [ ] Validar o fluxo ponta a ponta antes de declarar o README como instrução de uma aplicação RAG funcional.
 
 ## Referências
 
@@ -68,4 +71,5 @@ Não há metas aprovadas de latência, recall ou concorrência. A inclusão futu
 - [Documentação de embeddings do Gemini](https://ai.google.dev/gemini-api/docs/embeddings): dimensões, limite por entrada e normalização.
 - [Limites de taxa do Gemini](https://ai.google.dev/gemini-api/docs/rate-limits): quotas variáveis por projeto e modelo.
 - `langchain-google-genai==2.1.9` e `langchain-postgres==0.0.15`, fixados em `uv.lock` e inspecionados localmente.
-- [ADRs 0005–0007](../adr/README.md): persistência, vetores e reingestão.
+- [Relatório da validação do adaptador](../validacoes/embeddings-gemini-2026-12-02.md): testes unitários e integração com Gemini.
+- [ADRs 0005–0008](../adr/README.md): persistência, vetores, reingestão e adaptador compartilhado.

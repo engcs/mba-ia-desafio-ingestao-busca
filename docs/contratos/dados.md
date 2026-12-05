@@ -19,12 +19,32 @@ Cada chunk persistido contém:
 | Campo lógico | Tipo e regra | Conteúdo |
 | --- | --- | --- |
 | `document` | Texto | Texto do chunk, com até 1.000 caracteres e overlap configurado de 150 caracteres entre chunks contíguos da mesma página |
-| `embedding` | Vetor de 1.536 valores Float32, normalizado em L2 | Saída de `gemini-embedding-001` com dimensionalidade solicitada de 1.536 |
+| `embedding` | Vetor de 1.536 valores Float32, normalizado em L2 | Saída do adaptador de embeddings, com dimensão solicitada de 1.536 |
 | `source` | Texto | Caminho/identificação do PDF de origem |
 | `page` | Inteiro, base zero | Página de origem produzida pelo `PyPDFLoader` |
 | `chunk_index` | Inteiro, base zero | Posição do chunk na sequência da ingestão |
 
 `source`, `page` e `chunk_index` são metadados do chunk. A aplicação deverá atribuir `chunk_index`; o splitter não o cria por conta própria. O contrato não define hash de conteúdo, ID estável de documento, tabela própria de documentos nem campos adicionais.
+
+## Contrato vetorial
+
+| Propriedade | Valor |
+| --- | --- |
+| Provedor | Google Gemini |
+| Modelo | `gemini-embedding-001` |
+| Variável de configuração | `GOOGLE_EMBEDDING_MODEL` |
+| Dimensionalidade | 1.536 |
+| Normalização | L2 local no adaptador; tolerância absoluta da norma unitária: `1e-12` |
+| Task type de documentos | `RETRIEVAL_DOCUMENT` |
+| Task type de consultas | `RETRIEVAL_QUERY` |
+| Métrica de recuperação | Cosseno |
+| Batching | Delegado ao `GoogleGenerativeAIEmbeddings` |
+| Retry | Política nativa da biblioteca/cliente fixados, inicialmente; sem retry adicional da aplicação |
+| Interface | `langchain_core.embeddings.Embeddings` |
+
+A normalização L2 é determinística, é executada localmente e não exige chamadas adicionais à API. Para vetores não nulos, normalizar cada vetor por um escalar positivo não altera matematicamente a similaridade cosseno entre eles. A normalização é uma decisão do contrato da aplicação; não é uma exigência do pgVector, cuja distância por cosseno opera com vetores não normalizados.
+
+O adaptador está implementado em `src/embeddings.py`. Seus 17 testes unitários e a validação real com Gemini aprovaram a dimensão, a integridade estrutural e a norma L2 dos vetores. A validação semântica preliminar também posicionou os dois documentos sobre pgVector acima dos dois distratores. Isso não comprova a persistência ou o schema físico no PostgreSQL.
 
 ## Mapeamento ORM esperado
 
@@ -47,7 +67,7 @@ O comprimento `1536` deve ser passado à configuração do `PGVector` para que o
 
 ## Integridade entre persistência e consulta
 
-- O modelo, a dimensão e a normalização devem ser idênticos para embeddings de chunks e de consultas.
+- O modelo, a dimensão e a normalização devem ser idênticos para embeddings de chunks e de consultas, conforme o contrato vetorial acima.
 - A distância inicial será cosseno, sem índice HNSW ou IVFFlat.
 - Uma troca incompatível de modelo ou dimensão requer descartar o conteúdo da collection dedicada e reingeri-lo; não se devem comparar vetores de espaços incompatíveis.
 
@@ -61,3 +81,4 @@ O daemon Docker não estava disponível durante a preparação deste documento. 
 - [`PGVector` e seu ORM](https://github.com/langchain-ai/langchain-postgres): definição das tabelas e colunas esperadas.
 - [ADR-0005](../adr/0005-persistencia-inicial-com-pgvector.md) — decisão de persistência.
 - [ADR-0006](../adr/0006-dimensao-e-busca-vetorial.md) — dimensão e busca vetorial.
+- [ADR-0008](../adr/0008-adaptador-compartilhado-de-embeddings.md) — adaptador e contrato vetorial compartilhado.

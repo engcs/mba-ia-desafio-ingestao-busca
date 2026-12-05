@@ -9,17 +9,20 @@ Registro das decisões, pré-requisitos e etapas restantes para concluir e valid
 - [x] Carregar `.env` e ler `PDF_PATH` em `src/ingest.py`.
 - [x] Definir em `src/search.py` o template do prompt, com a regra de usar somente o contexto e o texto de fallback exigido.
 - [x] Definir PGVector como persistência inicial, dimensão 1.536 com distância por cosseno e busca exata, e substituição integral da collection dedicada.
-- [x] Documentar os contratos lógico e operacional, incluindo o mapeamento ORM esperado e as limitações conhecidas do adaptador Gemini.
+- [x] Documentar os contratos lógico e operacional, incluindo o mapeamento ORM esperado e o contrato do adaptador compartilhado de embeddings.
 
 ## Fase 2 — resolver compatibilidade e configuração
 
-- [ ] Definir e testar como solicitar 1.536 dimensões e normalizar embeddings de documentos e consultas com `langchain-google-genai==2.1.9`.
-- [ ] Garantir e testar `RETRIEVAL_DOCUMENT` para chunks e `RETRIEVAL_QUERY` para perguntas; a chamada direta atual do adaptador não garante o segundo tipo.
-- [ ] Completar o carregamento e a validação das configurações de PDF, PostgreSQL/pgVector e modelos Gemini, sem acessar ou registrar valores secretos.
+- [x] Aprovar o adaptador compartilhado de embeddings, independente da persistência, no ADR-0008 após confirmar o comportamento das versões fixadas.
+- [x] Implementar `src/embeddings.py` para solicitar dimensão 1.536 e as tarefas explícitas, validar saídas e normalizar vetores em L2.
+- [x] Executar 17 testes unitários do adaptador sem chamadas à API; todos aprovados.
+- [x] Validar o adaptador com Gemini real usando quatro textos sintéticos e uma consulta; os cinco vetores passaram pelos critérios estruturais e D1/D4 superaram D2/D3.
+- [x] Confirmar no código-fonte a compatibilidade do adaptador com as chamadas padrão do `langchain-postgres==0.0.15`, sem criar ou alterar collections.
+- [ ] Completar o carregamento e a validação das configurações restantes de PDF, PostgreSQL/pgVector e modelo de chat; o adaptador já carrega `GOOGLE_EMBEDDING_MODEL` sem expor valores secretos.
 
 ## Fase 3 — implementar o fluxo mínimo
 
-- [ ] Implementar `src/ingest.py`: carregar o PDF por página, preservar origem e página, dividir em chunks de 1.000 caracteres com overlap de 150, atribuir `chunk_index`, gerar embeddings válidos e substituir o conteúdo da collection dedicada via PGVector.
+- [ ] Implementar `src/ingest.py` somente após concluir e validar o adaptador: carregar o PDF por página, preservar origem e página, dividir em chunks de 1.000 caracteres com overlap de 150, atribuir `chunk_index`, gerar embeddings válidos e substituir o conteúdo da collection dedicada via PGVector.
 - [ ] Implementar `src/search.py`: gerar o embedding de consulta com dimensão, normalização e tipo de tarefa corretos; recuperar até 10 resultados por cosseno e montar a solicitação com o contexto.
 - [ ] Implementar `src/chat.py`: receber perguntas pela CLI, chamar o fluxo de busca e apresentar a resposta.
 - [ ] Tratar e reportar falhas sem indicar sucesso quando a geração de embeddings ou a persistência falhar; manter explícito que a substituição da collection não é atômica.
@@ -28,8 +31,9 @@ Registro das decisões, pré-requisitos e etapas restantes para concluir e valid
 
 - [ ] Iniciar o banco e confirmar que o bootstrap instalou a extensão `vector`.
 - [ ] Inspecionar o schema físico do PostgreSQL e compará-lo ao mapeamento ORM esperado documentado em `docs/contratos/dados.md`.
-- [ ] Validar dimensão 1.536, normalização e tipos de tarefa em embeddings de documentos e perguntas.
+- [ ] Validar o schema do PostgreSQL e a persistência após a implementação da ingestão; a validação do adaptador Gemini foi concluída na Fase 2.
 - [ ] Validar a ingestão e a reingestão da collection dedicada em ambiente de teste, incluindo falhas antes e depois da exclusão.
 - [ ] Validar consultas respondíveis e perguntas sem resposta suficiente no contexto, incluindo o fallback literal esperado.
 - [ ] Executar e validar o fluxo completo conforme a ordem de execução documentada no README.
-- [ ] Atualizar o estado da implementação e as instruções do README somente após a validação ponta a ponta.
+- [x] Atualizar o README para registrar o adaptador e seus resultados sem declarar funcional o fluxo RAG completo.
+- [ ] Atualizar as instruções finais do README após a validação ponta a ponta do fluxo RAG.

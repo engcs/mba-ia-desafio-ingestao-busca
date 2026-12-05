@@ -4,7 +4,7 @@ Este diretório registra decisões arquiteturais relevantes do projeto em docume
 
 ## Índice
 
-Os ADRs abaixo foram elaborados ou revisados em 2026-11-28 e 2026-12-01. Quando a data explícita da decisão não existe, registra-se a data do primeiro commit que a implementou; eventuais lacunas de motivação ou comparação ficam marcadas como pendentes, sem invalidar decisões aprovadas.
+Os ADRs abaixo foram elaborados ou revisados entre 2026-11-28 e 2026-12-02. Quando a data explícita da decisão não existe, registra-se a data do primeiro commit que a implementou; eventuais lacunas de motivação ou comparação ficam marcadas como pendentes, sem invalidar decisões aprovadas.
 
 | Identificador | Decisão | Status | Data | Evidências |
 | --- | --- | --- | --- | --- |
@@ -15,6 +15,7 @@ Os ADRs abaixo foram elaborados ou revisados em 2026-11-28 e 2026-12-01. Quando 
 | [ADR-0005](0005-persistencia-inicial-com-pgvector.md) | Usar PGVector do LangChain na persistência inicial | Accepted | 2026-12-01 | Schema real do banco pendente de inspeção |
 | [ADR-0006](0006-dimensao-e-busca-vetorial.md) | Fixar embeddings em 1.536 dimensões e iniciar com busca exata | Accepted | 2026-12-01 | Integração e benchmark do projeto pendentes |
 | [ADR-0007](0007-reingestao-por-substituicao-integral.md) | Substituir integralmente a collection em cada ingestão | Accepted | 2026-12-01 | Teste de reingestão e falhas pendente |
+| [ADR-0008](0008-adaptador-compartilhado-de-embeddings.md) | Centralizar o contrato de embeddings em adaptador próprio | Accepted | 2026-12-02 | Adaptador implementado; 17 testes e integração Gemini aprovados |
 
 ## Como registrar uma decisão
 

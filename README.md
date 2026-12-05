@@ -68,6 +68,18 @@ Na documentação consultada, os dois modelos têm uso disponível na faixa grat
 
 A collection deve conter vetores de um único modelo e espaço semântico. Se trocar o modelo de embeddings, recrie somente a collection dedicada e faça a ingestão completa novamente, mesmo que a dimensão dos vetores seja igual: dimensões iguais não tornam compatíveis espaços de modelos diferentes. Não apague o volume inteiro do banco para reingerir o PDF.
 
+### Adaptador de embeddings
+
+`src/embeddings.py` implementa a interface `Embeddings` do LangChain por composição com `GoogleGenerativeAIEmbeddings`. O adaptador lê `GOOGLE_EMBEDDING_MODEL`, solicita 1.536 dimensões e usa `RETRIEVAL_DOCUMENT` para textos e `RETRIEVAL_QUERY` para consultas. Ele valida as saídas e aplica normalização L2 local; batching e retry continuam delegados à biblioteca/cliente Google fixados. O contrato e os limites estão nos [contratos de dados e operação](docs/contratos/README.md).
+
+**Validação em 2026-12-02:** 17 testes unitários aprovados e integração real com quatro textos sintéticos e uma consulta aprovada quanto à integridade vetorial e ao ranking semântico preliminar. D1 e D4 ficaram acima de D2 e D3. Essa verificação não usou PDF, PostgreSQL ou chat e não significa que o fluxo RAG esteja funcional. Consulte o [relatório de validação](docs/validacoes/embeddings-gemini-2026-12-02.md) para as métricas e os resultados completos.
+
+Para executar novamente os testes unitários sem chamadas à API:
+
+```console
+uv run --locked python -m unittest discover -s tests -v
+```
+
 ## Requisitos
 
 ### 1. Ingestão do PDF
@@ -185,7 +197,7 @@ Copy-Item .env.example .env
 
 Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MODEL` e `GOOGLE_EMBEDDING_MODEL` conforme os valores do `.env.example`. A chave pode ser criada no [Google AI Studio](https://aistudio.google.com/apikey). Preencha também a URL do banco, o nome da collection e o caminho do PDF. Não versione esse arquivo nem compartilhe chaves de API. O `.gitignore` já exclui `.env`.
 
-`GOOGLE_LLM_MODEL` e `GOOGLE_EMBEDDING_MODEL` são configurações do projeto: os scripts deverão carregá-las do `.env` e passá-las aos componentes correspondentes do LangChain. A implementação desses scripts ainda está pendente.
+`GOOGLE_EMBEDDING_MODEL` é carregada pelo adaptador compartilhado. A configuração `GOOGLE_LLM_MODEL` ainda deverá ser carregada e usada quando o chat for implementado; a integração do adaptador não altera essa pendência.
 
 ## Ordem de execução
 
@@ -220,13 +232,13 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
    Com a alternativa pip e o ambiente ativado, use `python src/chat.py`.
 
-> **Estado da implementação:** os comandos de ingestão e chat descrevem o fluxo esperado; as funções correspondentes ainda precisam ser implementadas e validadas.
+> **Estado da implementação:** o adaptador compartilhado de embeddings foi implementado e validado. A ingestão, a busca, o chat e o fluxo completo ainda precisam ser implementados e validados; os comandos acima descrevem o fluxo esperado, não uma aplicação RAG já funcional.
 
 ## Decisões arquiteturais
 
 As decisões arquiteturais relevantes são registradas como ADRs no [índice de decisões](docs/adr/README.md).
 
-Os formatos lógico e operacional do fluxo estão nos [contratos de dados e operação](docs/contratos/README.md). O mapeamento ORM esperado ainda não foi confirmado contra o schema físico do banco; a compatibilidade do adaptador com 1.536 dimensões e os tipos de tarefa de embeddings também precisa ser validada antes de implementar o fluxo.
+Os formatos lógico e operacional estão nos [contratos de dados e operação](docs/contratos/README.md). O [ADR-0008](docs/adr/0008-adaptador-compartilhado-de-embeddings.md) registra a decisão do adaptador compartilhado. Sua dimensão, normalização, tarefas e compatibilidade de interface com as chamadas do PGVector foram validadas; o schema físico do banco, a persistência e o fluxo RAG ponta a ponta permanecem pendentes.
 
 ## Entregável
 
