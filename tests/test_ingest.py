@@ -10,16 +10,31 @@ from langchain_core.documents import Document
 
 from src.ingest import (
     IngestionPreconditionError,
+    MarkdownExportError,
     PDFChunkingError,
+    PDFChunkPreviewResult,
+    PDFChunkSpan,
+    PDFChunkValidationError,
+    PDFChunkValidationResult,
+    PDFInspectionResult,
     PDFIngestionResult,
     PDFLoadError,
     PDFPageLoadResult,
     REQUIRED_INGEST_ENV_VARS,
     chunk_pdf_pages,
+    chunk_pdf_pages_with_spans,
+    export_chunks_markdown,
+    export_pages_markdown,
+    inspect_pdf,
     ingest_pdf,
     main,
     load_pdf_pages,
+    preview_pdf_chunks,
+    render_chunks_markdown,
+    render_pages_markdown,
     validate_ingest_preconditions,
+    validate_inspection_preconditions,
+    validate_pdf_chunk_spans,
 )
 
 
@@ -138,6 +153,27 @@ class IngestPreconditionTests(unittest.TestCase):
         self.assertIn("DATABASE_URL", message)
         self.assertNotIn("test-value", message)
 
+    def test_inspection_requires_only_pdf_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            pdf_path.write_bytes(b"")
+            with (
+                patch.dict(os.environ, {"PDF_PATH": str(pdf_path)}, clear=True),
+                patch("src.ingest.load_dotenv") as load_dotenv,
+            ):
+                result = validate_inspection_preconditions()
+
+        self.assertEqual(result, pdf_path)
+        load_dotenv.assert_called_once_with()
+
+    def test_inspection_rejects_missing_pdf_path(self) -> None:
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("src.ingest.load_dotenv"),
+        ):
+            with self.assertRaisesRegex(IngestionPreconditionError, "PDF_PATH"):
+                validate_inspection_preconditions()
+
 
 class PDFPageLoadingTests(unittest.TestCase):
     @staticmethod
@@ -193,6 +229,7 @@ class PDFPageLoadingTests(unittest.TestCase):
             [page.metadata["page"] for page in result.pages_with_text],
             [0, 2],
         )
+        self.assertEqual(result.empty_page_numbers, [1])
 
     @patch("src.ingest.PyPDFLoader")
     def test_rejects_pdf_without_pages(self, loader_class: MagicMock) -> None:
@@ -236,8 +273,18 @@ class PDFPageLoadingTests(unittest.TestCase):
                 loader_class.return_value.load.return_value = [
                     self.document("Text", page=invalid_page)
                 ]
-                with self.assertRaisesRegex(PDFLoadError, "page zero-based"):
+                with self.assertRaisesRegex(PDFLoadError, "ordem das páginas"):
                     load_pdf_pages(Path("sample.pdf"))
+
+    @patch("src.ingest.PyPDFLoader")
+    def test_rejects_pages_out_of_order(self, loader_class: MagicMock) -> None:
+        loader_class.return_value.load.return_value = [
+            self.document("Second page", page=1),
+            self.document("First page", page=0),
+        ]
+
+        with self.assertRaisesRegex(PDFLoadError, "ordem das páginas"):
+            load_pdf_pages(Path("sample.pdf"))
 
     @patch("src.ingest.PyPDFLoader")
     def test_sanitizes_loader_failure(self, loader_class: MagicMock) -> None:
@@ -248,6 +295,103 @@ class PDFPageLoadingTests(unittest.TestCase):
         with self.assertRaises(PDFLoadError) as raised:
             load_pdf_pages(Path("sample.pdf"))
 
+        self.assertIn("RuntimeError", str(raised.exception))
+        self.assertNotIn("private document contents", str(raised.exception))
+
+
+class MarkdownExportTests(unittest.TestCase):
+    def test_preserves_literal_text_page_numbers_and_fences(self) -> None:
+        pages = [
+            Document(
+                page_content="  primeira linha\n```\nlinha final\n",
+                metadata={"source": "sample.pdf", "page": 0},
+            ),
+            Document(
+                page_content="# texto original\núltima",
+                metadata={"source": "sample.pdf", "page": 2},
+            ),
+        ]
+
+        self.assertEqual(
+            render_pages_markdown(pages),
+            "# Documento extraído\n\n"
+            "## Página 1\n\n````text\n  primeira linha\n```\nlinha final\n\n````\n\n"
+            "## Página 3\n\n```text\n# texto original\núltima\n```\n",
+        )
+
+    def test_creates_utf8_markdown_and_reuses_identical_output(self) -> None:
+        pages = [Document(page_content="Olá", metadata={"page": 0})]
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            output_dir = Path(directory) / "ingest"
+            with patch("src.ingest.MARKDOWN_OUTPUT_DIR", output_dir):
+                output = export_pages_markdown(pdf_path, pages)
+                self.assertEqual(output, output_dir / "document.md")
+                self.assertEqual(
+                    output.read_bytes(), render_pages_markdown(pages).encode("utf-8")
+                )
+                self.assertEqual(export_pages_markdown(pdf_path, pages), output)
+
+    def test_refuses_to_overwrite_different_content(self) -> None:
+        pages = [Document(page_content="Novo texto", metadata={"page": 0})]
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            output_dir = Path(directory) / "ingest"
+            output_dir.mkdir(parents=True)
+            output = output_dir / "document.md"
+            output.write_text("Documento existente", encoding="utf-8")
+            with patch("src.ingest.MARKDOWN_OUTPUT_DIR", output_dir):
+                with self.assertRaisesRegex(MarkdownExportError, "já existe"):
+                    export_pages_markdown(pdf_path, pages)
+            self.assertEqual(output.read_text(encoding="utf-8"), "Documento existente")
+
+    def test_removes_partial_markdown_after_write_failure(self) -> None:
+        pages = [Document(page_content="Novo texto", metadata={"page": 0})]
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            output_dir = Path(directory) / "ingest"
+            output = output_dir / "document.md"
+            original_open = Path.open
+
+            class PartialWriter:
+                def __init__(self, stream: object) -> None:
+                    self.stream = stream
+
+                def __enter__(self) -> "PartialWriter":
+                    return self
+
+                def __exit__(self, *_: object) -> None:
+                    self.stream.close()
+
+                def write(self, content: bytes) -> None:
+                    self.stream.write(content[:5])
+                    raise OSError("disk full")
+
+            def open_with_write_failure(
+                path: Path,
+                mode: str = "r",
+                *args: object,
+                **kwargs: object,
+            ) -> object:
+                stream = original_open(path, mode, *args, **kwargs)
+                if path == output and mode == "xb":
+                    return PartialWriter(stream)
+                return stream
+
+            with (
+                patch("src.ingest.MARKDOWN_OUTPUT_DIR", output_dir),
+                patch("pathlib.Path.open", autospec=True, side_effect=open_with_write_failure),
+            ):
+                with self.assertRaisesRegex(MarkdownExportError, "OSError"):
+                    export_pages_markdown(pdf_path, pages)
+
+            self.assertFalse(output.exists())
+
+    @patch("src.ingest.render_pages_markdown")
+    def test_sanitizes_export_errors(self, render: MagicMock) -> None:
+        render.side_effect = RuntimeError("private document contents")
+        with self.assertRaises(MarkdownExportError) as raised:
+            export_pages_markdown(Path("sample.pdf"), [])
         self.assertIn("RuntimeError", str(raised.exception))
         self.assertNotIn("private document contents", str(raised.exception))
 
@@ -310,6 +454,68 @@ class PDFChunkingTests(unittest.TestCase):
     def test_returns_empty_list_when_no_pages_are_provided(self) -> None:
         self.assertEqual(chunk_pdf_pages([]), [])
 
+    def test_chunk_spans_match_source_without_persisting_offsets(self) -> None:
+        page = self.page(
+            "Heading\n\n" + ("Alpha sentence. Beta sentence.\n" * 90),
+            0,
+        )
+
+        chunk_spans = chunk_pdf_pages_with_spans([page])
+
+        self.assertGreater(len(chunk_spans), 1)
+        self.assertEqual(
+            [span.document.metadata["chunk_index"] for span in chunk_spans],
+            list(range(len(chunk_spans))),
+        )
+        for chunk_span in chunk_spans:
+            self.assertEqual(
+                page.page_content[
+                    chunk_span.start_index : chunk_span.end_index
+                ],
+                chunk_span.document.page_content,
+            )
+            self.assertNotIn("start_index", chunk_span.document.metadata)
+            self.assertNotIn("end_index", chunk_span.document.metadata)
+
+    def test_chunk_spans_cover_source_and_report_effective_overlap(self) -> None:
+        page = self.page("abc def ghi " * 150, 0)
+
+        chunk_spans = chunk_pdf_pages_with_spans([page])
+        validation = validate_pdf_chunk_spans([page], chunk_spans)
+
+        self.assertEqual(validation.chunks_by_page, {0: len(chunk_spans)})
+        self.assertEqual(len(validation.overlaps_by_chunk), len(chunk_spans))
+        self.assertEqual(validation.overlaps_by_chunk[0], 0)
+        self.assertTrue(
+            any(overlap > 0 for overlap in validation.overlaps_by_chunk[1:])
+        )
+
+    def test_chunk_validation_rejects_uncovered_non_whitespace_source(self) -> None:
+        page = self.page("abcdef", 0)
+        chunk = Document(
+            page_content="abc",
+            metadata={"source": "sample.pdf", "page": 0, "chunk_index": 0},
+        )
+
+        with self.assertRaisesRegex(PDFChunkValidationError, "sem cobertura"):
+            validate_pdf_chunk_spans(
+                [page],
+                [PDFChunkSpan(document=chunk, start_index=0, end_index=3)],
+            )
+
+    def test_chunk_validation_rejects_offsets_that_do_not_match_source(self) -> None:
+        page = self.page("abcdef", 0)
+        chunk = Document(
+            page_content="xyz",
+            metadata={"source": "sample.pdf", "page": 0, "chunk_index": 0},
+        )
+
+        with self.assertRaisesRegex(PDFChunkValidationError, "não corresponde"):
+            validate_pdf_chunk_spans(
+                [page],
+                [PDFChunkSpan(document=chunk, start_index=0, end_index=3)],
+            )
+
     @patch("src.ingest.RecursiveCharacterTextSplitter")
     def test_sanitizes_chunking_failure(
         self,
@@ -342,7 +548,11 @@ class PDFChunkingTests(unittest.TestCase):
                 },
             )
         ]
-        page_result = PDFPageLoadResult(total_pages=1, pages_with_text=pages)
+        page_result = PDFPageLoadResult(
+            total_pages=1,
+            pages_with_text=pages,
+            empty_page_numbers=[],
+        )
 
         with (
             patch(
@@ -350,6 +560,10 @@ class PDFChunkingTests(unittest.TestCase):
                 return_value=Path("sample.pdf"),
             ) as validate,
             patch("src.ingest.load_pdf_pages", return_value=page_result) as load,
+            patch(
+                "src.ingest.export_pages_markdown",
+                return_value=Path("sample.md"),
+            ) as export,
             patch("src.ingest.chunk_pdf_pages", return_value=chunks) as split,
         ):
             result = ingest_pdf()
@@ -360,10 +574,12 @@ class PDFChunkingTests(unittest.TestCase):
                 total_pages=1,
                 pages_with_text=pages,
                 chunks=chunks,
+                markdown_path=Path("sample.md"),
             ),
         )
         validate.assert_called_once_with()
         load.assert_called_once_with(Path("sample.pdf"))
+        export.assert_called_once_with(Path("sample.pdf"), pages)
         split.assert_called_once_with(pages)
 
     def test_ingest_pipeline_rejects_empty_chunk_result(self) -> None:
@@ -375,76 +591,262 @@ class PDFChunkingTests(unittest.TestCase):
                     metadata={"source": "sample.pdf", "page": 0},
                 )
             ],
+            empty_page_numbers=[],
         )
 
         with (
             patch("src.ingest.validate_ingest_preconditions"),
             patch("src.ingest.load_pdf_pages", return_value=page_result),
+            patch("src.ingest.export_pages_markdown"),
             patch("src.ingest.chunk_pdf_pages", return_value=[]),
         ):
             with self.assertRaisesRegex(PDFChunkingError, "não gerou chunks"):
                 ingest_pdf()
 
 
+class PDFInspectionTests(unittest.TestCase):
+    def test_inspection_exports_markdown_and_reports_blank_pages(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            pdf_path.write_bytes(b"placeholder")
+            output_dir = Path(directory) / "ingest"
+            loaded_pages = [
+                Document(
+                    page_content="Texto da página 1.",
+                    metadata={"source": str(pdf_path), "page": 0},
+                ),
+                Document(
+                    page_content=" \n ",
+                    metadata={"source": str(pdf_path), "page": 1},
+                ),
+                Document(
+                    page_content="Texto da página 3.",
+                    metadata={"source": str(pdf_path), "page": 2},
+                ),
+            ]
+            with (
+                patch.dict(
+                    os.environ,
+                    {"PDF_PATH": str(pdf_path)},
+                    clear=True,
+                ),
+                patch("src.ingest.load_dotenv"),
+                patch("src.ingest.PyPDFLoader") as loader_class,
+                patch("src.ingest.MARKDOWN_OUTPUT_DIR", output_dir),
+                patch("src.ingest.chunk_pdf_pages") as chunker,
+            ):
+                loader_class.return_value.load.return_value = loaded_pages
+                result = inspect_pdf()
+            markdown_text = result.markdown_path.read_text(encoding="utf-8")
+
+        self.assertEqual(result.total_pages, 3)
+        self.assertEqual(result.pdf_path, pdf_path)
+        self.assertEqual(
+            [page.metadata["page"] for page in result.pages_with_text],
+            [0, 2],
+        )
+        self.assertEqual(result.empty_page_numbers, [1])
+        self.assertEqual(result.markdown_path, output_dir / "document.md")
+        self.assertEqual(
+            markdown_text,
+            render_pages_markdown([loaded_pages[0], loaded_pages[2]]),
+        )
+        chunker.assert_not_called()
+
+
+class PDFChunkPreviewTests(unittest.TestCase):
+    @staticmethod
+    def page(content: str, page_number: int) -> Document:
+        return Document(
+            page_content=content,
+            metadata={"source": "sample.pdf", "page": page_number},
+        )
+
+    def test_render_includes_full_chunks_offsets_and_effective_overlap(self) -> None:
+        pages = [self.page("A " * 900, 0)]
+        chunks = chunk_pdf_pages_with_spans(pages)
+
+        report = render_chunks_markdown(pages, chunks)
+
+        self.assertIn("# Prévia dos chunks", report)
+        self.assertIn("não fazem parte do texto dos chunks", report)
+        self.assertIn("Conteúdo integral dos chunks", report)
+        self.assertIn("Intervalo na página", report)
+        self.assertIn("Overlap efetivo", report)
+        for chunk_span in chunks:
+            self.assertIn(chunk_span.document.page_content, report)
+
+    def test_export_creates_and_reuses_chunk_report_without_overwrite(
+        self,
+    ) -> None:
+        pages = [self.page("A " * 900, 0)]
+        chunks = chunk_pdf_pages_with_spans(pages)
+
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            output_dir = Path(directory) / "ingest"
+            with patch("src.ingest.MARKDOWN_OUTPUT_DIR", output_dir):
+                report_path = export_chunks_markdown(pdf_path, pages, chunks)
+                self.assertEqual(
+                    report_path,
+                    output_dir / "document.chunks.md",
+                )
+                self.assertEqual(
+                    report_path.read_text(encoding="utf-8"),
+                    render_chunks_markdown(pages, chunks),
+                )
+                self.assertEqual(
+                    export_chunks_markdown(pdf_path, pages, chunks),
+                    report_path,
+                )
+
+    def test_export_refuses_to_overwrite_divergent_chunk_report(self) -> None:
+        pages = [self.page("A " * 900, 0)]
+        chunks = chunk_pdf_pages_with_spans(pages)
+
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            output_dir = Path(directory) / "ingest"
+            output_dir.mkdir()
+            report_path = output_dir / "document.chunks.md"
+            report_path.write_text("Relatório existente", encoding="utf-8")
+            with patch("src.ingest.MARKDOWN_OUTPUT_DIR", output_dir):
+                with self.assertRaisesRegex(MarkdownExportError, "já existe"):
+                    export_chunks_markdown(pdf_path, pages, chunks)
+            self.assertEqual(
+                report_path.read_text(encoding="utf-8"),
+                "Relatório existente",
+            )
+
+    def test_preview_reuses_inspection_and_generates_local_report(self) -> None:
+        pages = [
+            self.page("Texto de página. " * 100, 0),
+            self.page("Outra página. " * 100, 1),
+        ]
+        inspection = PDFInspectionResult(
+            pdf_path=Path("sample.pdf"),
+            total_pages=2,
+            pages_with_text=pages,
+            empty_page_numbers=[],
+            markdown_path=Path("sample.md"),
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("src.ingest.MARKDOWN_OUTPUT_DIR", Path(directory)),
+            patch("src.ingest.inspect_pdf", return_value=inspection) as inspect,
+        ):
+            result = preview_pdf_chunks()
+
+        inspect.assert_called_once_with()
+        self.assertEqual(result.inspection, inspection)
+        self.assertEqual(
+            result.markdown_path,
+            Path(directory) / "sample.chunks.md",
+        )
+        self.assertEqual(result.validation.chunks_by_page, {0: 2, 1: 2})
+
+
 class IngestCommandTests(unittest.TestCase):
     @patch(
-        "src.ingest.ingest_pdf",
+        "src.ingest.inspect_pdf",
         side_effect=IngestionPreconditionError("Configure PDF_PATH."),
     )
     def test_main_reports_precondition_failure_separately(
         self,
-        ingest_pdf: MagicMock,
+        inspect_pdf_mock: MagicMock,
     ) -> None:
         stderr = StringIO()
 
         with redirect_stderr(stderr):
             with self.assertRaises(SystemExit) as raised:
-                main()
+                main([])
 
         self.assertEqual(raised.exception.code, 1)
-        self.assertIn("Pré-condições da ingestão não atendidas", stderr.getvalue())
+        self.assertIn("Pré-condições da inspeção não atendidas", stderr.getvalue())
         self.assertNotIn("Falha ao carregar o PDF", stderr.getvalue())
-        ingest_pdf.assert_called_once_with()
+        inspect_pdf_mock.assert_called_once_with()
 
     @patch(
-        "src.ingest.ingest_pdf",
+        "src.ingest.inspect_pdf",
         side_effect=PDFLoadError("PDF sem texto extraível."),
     )
     def test_main_reports_pdf_load_failure(
         self,
-        ingest_pdf: MagicMock,
+        inspect_pdf_mock: MagicMock,
     ) -> None:
         stderr = StringIO()
 
         with redirect_stderr(stderr):
             with self.assertRaises(SystemExit) as raised:
-                main()
+                main([])
 
         self.assertEqual(raised.exception.code, 1)
         self.assertIn("Falha ao carregar o PDF", stderr.getvalue())
-        ingest_pdf.assert_called_once_with()
+        inspect_pdf_mock.assert_called_once_with()
 
     @patch(
-        "src.ingest.ingest_pdf",
-        side_effect=PDFChunkingError("Falha segura."),
+        "src.ingest.inspect_pdf",
+        return_value=PDFInspectionResult(
+            pdf_path=Path("sample.pdf"),
+            total_pages=3,
+            pages_with_text=[
+                Document(
+                    page_content="Text",
+                    metadata={"source": "sample.pdf", "page": 0},
+                )
+            ],
+            empty_page_numbers=[1, 2],
+            markdown_path=Path("sample.md"),
+        ),
     )
-    def test_main_reports_chunking_failure(
+    @patch("src.ingest.chunk_pdf_pages")
+    def test_main_reports_inspection_result_without_chunking(
         self,
-        ingest_pdf: MagicMock,
+        chunker: MagicMock,
+        inspect_pdf_mock: MagicMock,
+    ) -> None:
+        stdout = StringIO()
+
+        with redirect_stdout(stdout):
+            main([])
+
+        self.assertIn("PDF carregado: 3 páginas; 1 contêm texto.", stdout.getvalue())
+        self.assertIn(
+            "Páginas sem texto (numeração a partir de 1): 2, 3.",
+            stdout.getvalue(),
+        )
+        self.assertIn(
+            "Markdown da extração validado: sample.md",
+            stdout.getvalue(),
+        )
+        self.assertIn(
+            "chunking, embeddings e persistência não foram executados.",
+            stdout.getvalue(),
+        )
+        inspect_pdf_mock.assert_called_once_with()
+        chunker.assert_not_called()
+
+    @patch(
+        "src.ingest.inspect_pdf",
+        side_effect=MarkdownExportError("Falha segura."),
+    )
+    def test_main_reports_markdown_export_failure(
+        self,
+        inspect_pdf_mock: MagicMock,
     ) -> None:
         stderr = StringIO()
-
         with redirect_stderr(stderr):
             with self.assertRaises(SystemExit) as raised:
-                main()
-
+                main([])
         self.assertEqual(raised.exception.code, 1)
-        self.assertIn("Falha ao dividir o PDF", stderr.getvalue())
-        ingest_pdf.assert_called_once_with()
+        self.assertIn("Falha ao gerar o Markdown", stderr.getvalue())
+        inspect_pdf_mock.assert_called_once_with()
 
     @patch(
-        "src.ingest.ingest_pdf",
-        return_value=PDFIngestionResult(
+        "src.ingest.inspect_pdf",
+        return_value=PDFInspectionResult(
+            pdf_path=Path("sample.pdf"),
             total_pages=4,
             pages_with_text=[
                 Document(
@@ -452,34 +854,94 @@ class IngestCommandTests(unittest.TestCase):
                     metadata={"source": "sample.pdf", "page": 0},
                 )
             ],
-            chunks=[
-                Document(
-                    page_content="Text",
-                    metadata={
-                        "source": "sample.pdf",
-                        "page": 0,
-                        "chunk_index": 0,
-                    },
-                )
-            ],
+            empty_page_numbers=[],
+            markdown_path=Path("sample.md"),
         ),
     )
-    def test_main_reports_page_and_chunk_counts_without_claiming_ingestion_complete(
+    def test_main_reports_inspection_only_result(
         self,
-        ingest_pdf: MagicMock,
+        inspect_pdf_mock: MagicMock,
     ) -> None:
         stdout = StringIO()
 
         with redirect_stdout(stdout):
-            main()
+            main([])
 
         self.assertIn("PDF carregado: 4 páginas; 1 contêm texto.", stdout.getvalue())
-        self.assertIn("Chunks brutos gerados: 1.", stdout.getvalue())
+        self.assertIn("Páginas sem texto: nenhuma.", stdout.getvalue())
         self.assertIn(
-            "Embeddings e persistência ainda não foram executados.",
+            "Markdown da extração validado: sample.md",
             stdout.getvalue(),
         )
-        ingest_pdf.assert_called_once_with()
+        self.assertIn(
+            "chunking, embeddings e persistência não foram executados.",
+            stdout.getvalue(),
+        )
+        inspect_pdf_mock.assert_called_once_with()
+
+    @patch(
+        "src.ingest.preview_pdf_chunks",
+        return_value=PDFChunkPreviewResult(
+            inspection=PDFInspectionResult(
+                pdf_path=Path("sample.pdf"),
+                total_pages=2,
+                pages_with_text=[
+                    Document(
+                        page_content="Text",
+                        metadata={"source": "sample.pdf", "page": 0},
+                    )
+                ],
+                empty_page_numbers=[1],
+                markdown_path=Path("sample.md"),
+            ),
+            chunks=[
+                PDFChunkSpan(
+                    document=Document(
+                        page_content="Text",
+                        metadata={
+                            "source": "sample.pdf",
+                            "page": 0,
+                            "chunk_index": 0,
+                        },
+                    ),
+                    start_index=0,
+                    end_index=4,
+                )
+            ],
+            validation=PDFChunkValidationResult(
+                chunks_by_page={0: 1},
+                min_characters=4,
+                mean_characters=4.0,
+                max_characters=4,
+                omitted_whitespace_characters=0,
+                overlaps_by_chunk=[0],
+            ),
+            markdown_path=Path("sample.chunks.md"),
+        ),
+    )
+    def test_main_reports_local_chunk_preview(
+        self,
+        preview_mock: MagicMock,
+    ) -> None:
+        stdout = StringIO()
+
+        with redirect_stdout(stdout):
+            main(["--preview-chunks"])
+
+        self.assertIn(
+            "Páginas sem texto (numeração a partir de 1): 2.",
+            stdout.getvalue(),
+        )
+        self.assertIn("Chunks validados: 1.", stdout.getvalue())
+        self.assertIn(
+            "Prévia integral dos chunks: sample.chunks.md",
+            stdout.getvalue(),
+        )
+        self.assertIn(
+            "embeddings e persistência não foram executados.",
+            stdout.getvalue(),
+        )
+        preview_mock.assert_called_once_with()
 
 
 if __name__ == "__main__":

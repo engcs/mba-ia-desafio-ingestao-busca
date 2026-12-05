@@ -1,6 +1,8 @@
+import argparse
 import os
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150
+MARKDOWN_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "ingest"
 
 REQUIRED_INGEST_ENV_VARS = (
     "PDF_PATH",
@@ -33,10 +36,53 @@ class PDFChunkingError(ValueError):
     """Falha ao dividir o texto extraído em chunks."""
 
 
+class PDFChunkValidationError(ValueError):
+    """Falha ao validar a cobertura, a ordem ou os metadados dos chunks."""
+
+
+class MarkdownExportError(ValueError):
+    """Falha ao gerar ou salvar o Markdown da extração."""
+
+
 @dataclass(frozen=True)
 class PDFPageLoadResult:
     total_pages: int
     pages_with_text: list[Document]
+    empty_page_numbers: list[int]
+
+
+@dataclass(frozen=True)
+class PDFInspectionResult:
+    pdf_path: Path
+    total_pages: int
+    pages_with_text: list[Document]
+    empty_page_numbers: list[int]
+    markdown_path: Path
+
+
+@dataclass(frozen=True)
+class PDFChunkSpan:
+    document: Document
+    start_index: int
+    end_index: int
+
+
+@dataclass(frozen=True)
+class PDFChunkValidationResult:
+    chunks_by_page: dict[int, int]
+    min_characters: int
+    mean_characters: float
+    max_characters: int
+    omitted_whitespace_characters: int
+    overlaps_by_chunk: list[int]
+
+
+@dataclass(frozen=True)
+class PDFChunkPreviewResult:
+    inspection: PDFInspectionResult
+    chunks: list[PDFChunkSpan]
+    validation: PDFChunkValidationResult
+    markdown_path: Path
 
 
 @dataclass(frozen=True)
@@ -44,6 +90,7 @@ class PDFIngestionResult:
     total_pages: int
     pages_with_text: list[Document]
     chunks: list[Document]
+    markdown_path: Path
 
 
 def validate_ingest_preconditions() -> Path:
@@ -61,7 +108,22 @@ def validate_ingest_preconditions() -> Path:
             + ", ".join(missing)
         )
 
-    pdf_path = Path(os.environ["PDF_PATH"].strip()).expanduser()
+    return _validate_pdf_file(os.environ["PDF_PATH"])
+
+
+def validate_inspection_preconditions() -> Path:
+    """Valida somente PDF_PATH; inspeção não depende de serviços externos."""
+    load_dotenv()
+    pdf_path = os.getenv("PDF_PATH", "")
+    if not pdf_path.strip():
+        raise IngestionPreconditionError(
+            "Configure a variável necessária à inspeção: PDF_PATH"
+        )
+    return _validate_pdf_file(pdf_path)
+
+
+def _validate_pdf_file(value: str) -> Path:
+    pdf_path = Path(value.strip()).expanduser()
     try:
         is_file = pdf_path.is_file()
     except (OSError, RuntimeError, ValueError):
@@ -88,33 +150,34 @@ def load_pdf_pages(pdf_path: Path) -> PDFPageLoadResult:
         raise PDFLoadError("O PDF não contém páginas.")
 
     pages_with_text = []
+    empty_page_numbers = []
     for position, page in enumerate(loaded_pages):
         content = page.page_content
         if not isinstance(content, str):
             raise PDFLoadError(
                 f"A página na posição {position} não contém texto válido."
             )
+        metadata = page.metadata if isinstance(page.metadata, dict) else {}
+        page_number = metadata.get("page")
+        if (
+            isinstance(page_number, bool)
+            or not isinstance(page_number, int)
+            or page_number != position
+        ):
+            raise PDFLoadError(
+                f"A ordem das páginas é inválida na posição {position}; "
+                "o metadado page deve corresponder à posição base zero."
+            )
+
         if not content.strip():
+            empty_page_numbers.append(page_number)
             continue
 
-        metadata = page.metadata if isinstance(page.metadata, dict) else {}
         source = metadata.get("source")
         if not isinstance(source, str) or not source.strip():
             raise PDFLoadError(
                 f"A página na posição {position} não contém o metadado source."
             )
-
-        page_number = metadata.get("page")
-        if (
-            isinstance(page_number, bool)
-            or not isinstance(page_number, int)
-            or page_number < 0
-        ):
-            raise PDFLoadError(
-                f"A página na posição {position} não contém um metadado "
-                "page zero-based válido."
-            )
-
         pages_with_text.append(page)
 
     if not pages_with_text:
@@ -123,21 +186,106 @@ def load_pdf_pages(pdf_path: Path) -> PDFPageLoadResult:
     return PDFPageLoadResult(
         total_pages=len(loaded_pages),
         pages_with_text=pages_with_text,
+        empty_page_numbers=empty_page_numbers,
     )
 
 
-def chunk_pdf_pages(pages: Sequence[Document]) -> list[Document]:
-    """Divide cada página separadamente e atribui índice global aos chunks."""
+def render_pages_markdown(pages: Sequence[Document]) -> str:
+    """Organiza texto literal por página, sem interpretar sua estrutura."""
+    sections = ["# Documento extraído\n"]
+    for page in pages:
+        text = page.page_content
+        fence = _markdown_fence(text)
+        sections.append(
+            f"## Página {page.metadata['page'] + 1}\n\n"
+            f"{fence}text\n{text}\n{fence}\n"
+        )
+    return "\n".join(sections)
+
+
+def _markdown_fence(text: str) -> str:
+    longest_fence = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest_fence + 1)
+
+
+def _write_markdown(markdown_path: Path, render: Callable[[], str]) -> Path:
+    created_output = False
+
+    def remove_created_output() -> None:
+        if created_output:
+            try:
+                markdown_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    try:
+        content = render().encode("utf-8")
+        markdown_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with markdown_path.open("xb") as output:
+                created_output = True
+                output.write(content)
+        except FileExistsError:
+            if markdown_path.read_bytes() != content:
+                raise MarkdownExportError(
+                    "O arquivo Markdown de destino já existe com conteúdo diferente; "
+                    "nenhum arquivo foi sobrescrito."
+                ) from None
+        if markdown_path.read_bytes() != content:
+            raise MarkdownExportError(
+                "O Markdown salvo não corresponde ao conteúdo desta execução."
+            )
+    except MarkdownExportError:
+        remove_created_output()
+        raise
+    except Exception as error:
+        remove_created_output()
+        raise MarkdownExportError(
+            f"Falha ao gerar o Markdown ({type(error).__name__})."
+        ) from None
+    return markdown_path
+
+
+def export_pages_markdown(pdf_path: Path, pages: Sequence[Document]) -> Path:
+    """Cria o Markdown da extração sem sobrescrever conteúdo divergente."""
+    markdown_path = MARKDOWN_OUTPUT_DIR / f"{pdf_path.stem}.md"
+    return _write_markdown(
+        markdown_path,
+        lambda: render_pages_markdown(pages),
+    )
+
+
+def _split_pdf_pages(
+    pages: Sequence[Document],
+    *,
+    capture_offsets: bool,
+) -> list[tuple[Document, int | None]]:
+    """Executa a divisão comum, capturando offsets somente quando solicitados."""
     try:
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=CHUNK_SIZE,
             chunk_overlap=CHUNK_OVERLAP,
+            add_start_index=capture_offsets,
         )
-        chunks = []
+        chunks: list[tuple[Document, int | None]] = []
         for page in pages:
             for chunk in splitter.split_documents([page]):
+                start_index = (
+                    chunk.metadata.pop("start_index", None)
+                    if capture_offsets
+                    else None
+                )
+                if capture_offsets and (
+                    isinstance(start_index, bool)
+                    or not isinstance(start_index, int)
+                ):
+                    raise PDFChunkingError(
+                        "O splitter não retornou a posição inicial de um chunk."
+                    )
                 chunk.metadata["chunk_index"] = len(chunks)
-                chunks.append(chunk)
+                chunks.append((chunk, start_index))
+    except PDFChunkingError:
+        raise
     except Exception as error:
         raise PDFChunkingError(
             f"Falha ao dividir o texto do PDF ({type(error).__name__})."
@@ -146,10 +294,280 @@ def chunk_pdf_pages(pages: Sequence[Document]) -> list[Document]:
     return chunks
 
 
+def chunk_pdf_pages_with_spans(
+    pages: Sequence[Document],
+) -> list[PDFChunkSpan]:
+    """Divide páginas e associa cada chunk ao intervalo de texto de origem."""
+    chunks_with_offsets = _split_pdf_pages(pages, capture_offsets=True)
+    spans = []
+    for chunk, start_index in chunks_with_offsets:
+        if start_index is None:
+            raise PDFChunkingError(
+                "O splitter não retornou a posição inicial de um chunk."
+            )
+        spans.append(
+            PDFChunkSpan(
+                document=chunk,
+                start_index=start_index,
+                end_index=start_index + len(chunk.page_content),
+            )
+        )
+    return spans
+
+
+def chunk_pdf_pages(pages: Sequence[Document]) -> list[Document]:
+    """Divide cada página e atribui índice global sem persistir offsets."""
+    return [
+        chunk
+        for chunk, _ in _split_pdf_pages(pages, capture_offsets=False)
+    ]
+
+
+def validate_pdf_chunk_spans(
+    pages: Sequence[Document],
+    chunks: Sequence[PDFChunkSpan],
+) -> PDFChunkValidationResult:
+    """Valida os chunks contra intervalos exatos das páginas de origem."""
+    if not chunks:
+        raise PDFChunkValidationError("A divisão não gerou chunks.")
+
+    pages_by_number: dict[int, Document] = {}
+    page_positions: dict[int, int] = {}
+    for position, page in enumerate(pages):
+        page_number = page.metadata.get("page")
+        if (
+            isinstance(page_number, bool)
+            or not isinstance(page_number, int)
+            or page_number in pages_by_number
+        ):
+            raise PDFChunkValidationError(
+                "As páginas fornecidas para validar os chunks têm "
+                "metadados page inválidos ou repetidos."
+            )
+        pages_by_number[page_number] = page
+        page_positions[page_number] = position
+
+    chunks_by_page: dict[int, int] = {}
+    covered_by_page = {
+        page_number: bytearray(len(page.page_content))
+        for page_number, page in pages_by_number.items()
+    }
+    overlaps_by_chunk: list[int] = []
+    previous_page_number: int | None = None
+    previous_page_position = -1
+    previous_start_index = -1
+    previous_end_index = -1
+    omitted_whitespace_characters = 0
+
+    for expected_index, chunk_span in enumerate(chunks):
+        chunk = chunk_span.document
+        metadata = chunk.metadata
+        page_number = metadata.get("page")
+        if (
+            isinstance(page_number, bool)
+            or not isinstance(page_number, int)
+            or page_number not in pages_by_number
+        ):
+            raise PDFChunkValidationError(
+                f"O chunk {expected_index} referencia uma página inexistente."
+            )
+
+        start_index = chunk_span.start_index
+        end_index = chunk_span.end_index
+        if (
+            isinstance(start_index, bool)
+            or not isinstance(start_index, int)
+            or isinstance(end_index, bool)
+            or not isinstance(end_index, int)
+        ):
+            raise PDFChunkValidationError(
+                f"Os offsets do chunk {expected_index} não são inteiros."
+            )
+
+        page_position = page_positions[page_number]
+        if page_position < previous_page_position:
+            raise PDFChunkValidationError(
+                f"A ordem das páginas retrocede no chunk {expected_index}."
+            )
+        if (
+            page_number == previous_page_number
+            and chunk_span.start_index < previous_start_index
+        ):
+            raise PDFChunkValidationError(
+                f"A ordem dos offsets retrocede no chunk {expected_index}."
+            )
+
+        expected_chunk_index = metadata.get("chunk_index")
+        if (
+            isinstance(expected_chunk_index, bool)
+            or not isinstance(expected_chunk_index, int)
+            or expected_chunk_index != expected_index
+        ):
+            raise PDFChunkValidationError(
+                f"O índice global do chunk {expected_index} é inválido."
+            )
+
+        page = pages_by_number[page_number]
+        if metadata.get("source") != page.metadata.get("source"):
+            raise PDFChunkValidationError(
+                f"A origem do chunk {expected_index} não corresponde à página."
+            )
+        if not isinstance(chunk.page_content, str) or not chunk.page_content.strip():
+            raise PDFChunkValidationError(
+                f"O chunk {expected_index} está vazio."
+            )
+        if len(chunk.page_content) > CHUNK_SIZE:
+            raise PDFChunkValidationError(
+                f"O chunk {expected_index} excede {CHUNK_SIZE} caracteres."
+            )
+
+        if (
+            start_index < 0
+            or end_index <= start_index
+            or end_index > len(page.page_content)
+            or end_index - start_index != len(chunk.page_content)
+            or page.page_content[start_index:end_index] != chunk.page_content
+        ):
+            raise PDFChunkValidationError(
+                f"O conteúdo ou o intervalo do chunk {expected_index} "
+                "não corresponde ao texto da página de origem."
+            )
+
+        if page_number == previous_page_number:
+            overlaps_by_chunk.append(
+                max(0, previous_end_index - start_index)
+            )
+        else:
+            overlaps_by_chunk.append(0)
+            previous_start_index = -1
+
+        for covered_index in range(start_index, end_index):
+            covered_by_page[page_number][covered_index] = 1
+
+        chunks_by_page[page_number] = chunks_by_page.get(page_number, 0) + 1
+        previous_page_number = page_number
+        previous_page_position = page_position
+        previous_start_index = start_index
+        previous_end_index = end_index
+
+    for page_number, page in pages_by_number.items():
+        if page_number not in chunks_by_page:
+            raise PDFChunkValidationError(
+                f"A página {page_number} não foi representada por nenhum chunk."
+            )
+        for character, covered in zip(
+            page.page_content,
+            covered_by_page[page_number],
+            strict=True,
+        ):
+            if not covered:
+                if not character.isspace():
+                    raise PDFChunkValidationError(
+                        f"Há conteúdo não branco da página {page_number} "
+                        "sem cobertura nos chunks."
+                    )
+                omitted_whitespace_characters += 1
+
+    lengths = [len(chunk.document.page_content) for chunk in chunks]
+    return PDFChunkValidationResult(
+        chunks_by_page=chunks_by_page,
+        min_characters=min(lengths),
+        mean_characters=sum(lengths) / len(lengths),
+        max_characters=max(lengths),
+        omitted_whitespace_characters=omitted_whitespace_characters,
+        overlaps_by_chunk=overlaps_by_chunk,
+    )
+
+
+def render_chunks_markdown(
+    pages: Sequence[Document],
+    chunks: Sequence[PDFChunkSpan],
+) -> str:
+    """Renderiza chunks integrais e diagnósticos, sem alterar seu conteúdo."""
+    validation = validate_pdf_chunk_spans(pages, chunks)
+    sections = [
+        "# Prévia dos chunks\n",
+        "> Artefato de inspeção. Cabeçalhos, métricas e cercas Markdown "
+        "não fazem parte do texto dos chunks nem dos embeddings.\n",
+        "## Resumo\n",
+        f"- Páginas com texto: {len(pages)}",
+        f"- Chunks: {len(chunks)}",
+        f"- Limites configurados: {CHUNK_SIZE} caracteres; "
+        f"overlap configurado de {CHUNK_OVERLAP}",
+        f"- Comprimento dos chunks: mínimo {validation.min_characters}, "
+        f"média {validation.mean_characters:.1f}, "
+        f"máximo {validation.max_characters} caracteres",
+        f"- Espaços em branco sem cobertura após a divisão: "
+        f"{validation.omitted_whitespace_characters}",
+        "",
+        "## Chunks por página\n",
+        "| Página (base um) | `page` (base zero) | Chunks |",
+        "| ---: | ---: | ---: |",
+    ]
+    for page in pages:
+        page_number = page.metadata["page"]
+        sections.append(
+            f"| {page_number + 1} | {page_number} | "
+            f"{validation.chunks_by_page[page_number]} |"
+        )
+
+    sections.extend(["", "## Conteúdo integral dos chunks\n"])
+    for chunk_number, chunk_span in enumerate(chunks):
+        chunk = chunk_span.document
+        page_number = chunk.metadata["page"]
+        overlap = validation.overlaps_by_chunk[chunk_number]
+        text = chunk.page_content
+        fence = _markdown_fence(text)
+        sections.append(
+            f"### Chunk {chunk.metadata['chunk_index']} — página "
+            f"{page_number + 1} (`page={page_number}`)\n\n"
+            f"- Caracteres: {len(text)}\n"
+            f"- Intervalo na página: "
+            f"`[{chunk_span.start_index}, {chunk_span.end_index})` "
+            "(base zero; fim exclusivo)\n"
+            f"- Overlap efetivo com o chunk anterior da página: "
+            f"{overlap} caracteres\n\n"
+            f"{fence}text\n{text}\n{fence}\n"
+        )
+    return "\n".join(sections)
+
+
+def export_chunks_markdown(
+    pdf_path: Path,
+    pages: Sequence[Document],
+    chunks: Sequence[PDFChunkSpan],
+) -> Path:
+    """Grava a prévia dos chunks sem sobrescrever conteúdo divergente."""
+    markdown_path = MARKDOWN_OUTPUT_DIR / f"{pdf_path.stem}.chunks.md"
+    return _write_markdown(
+        markdown_path,
+        lambda: render_chunks_markdown(pages, chunks),
+    )
+
+
+def preview_pdf_chunks() -> PDFChunkPreviewResult:
+    """Gera e valida chunks localmente, sem embeddings ou persistência."""
+    inspection = inspect_pdf()
+    chunks = chunk_pdf_pages_with_spans(inspection.pages_with_text)
+    validation = validate_pdf_chunk_spans(inspection.pages_with_text, chunks)
+    markdown_path = export_chunks_markdown(
+        inspection.pdf_path,
+        inspection.pages_with_text,
+        chunks,
+    )
+    return PDFChunkPreviewResult(
+        inspection=inspection,
+        chunks=chunks,
+        validation=validation,
+        markdown_path=markdown_path,
+    )
+
+
 def ingest_pdf() -> PDFIngestionResult:
-    """Valida, extrai e divide o PDF, sem gerar embeddings ou persistir."""
+    """Valida, extrai, gera Markdown e divide, sem embeddings ou banco."""
     pdf_path = validate_ingest_preconditions()
     page_result = load_pdf_pages(pdf_path)
+    markdown_path = export_pages_markdown(pdf_path, page_result.pages_with_text)
     chunks = chunk_pdf_pages(page_result.pages_with_text)
     if not chunks:
         raise PDFChunkingError("A divisão do PDF não gerou chunks.")
@@ -158,30 +576,101 @@ def ingest_pdf() -> PDFIngestionResult:
         total_pages=page_result.total_pages,
         pages_with_text=page_result.pages_with_text,
         chunks=chunks,
+        markdown_path=markdown_path,
     )
 
 
-def main() -> None:
+def inspect_pdf() -> PDFInspectionResult:
+    """Executa o modo de inspeção e encerra antes de fragmentar ou integrar."""
+    pdf_path = validate_inspection_preconditions()
+    page_result = load_pdf_pages(pdf_path)
+    markdown_path = export_pages_markdown(pdf_path, page_result.pages_with_text)
+    return PDFInspectionResult(
+        pdf_path=pdf_path,
+        total_pages=page_result.total_pages,
+        pages_with_text=page_result.pages_with_text,
+        empty_page_numbers=page_result.empty_page_numbers,
+        markdown_path=markdown_path,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Inspeciona a extração ou a divisão local do PDF."
+    )
+    parser.add_argument(
+        "--preview-chunks",
+        action="store_true",
+        help=(
+            "gera e valida os chunks localmente e grava sua prévia em "
+            "ingest/<pdf>.chunks.md"
+        ),
+    )
+    arguments = parser.parse_args(argv)
+
     try:
-        result = ingest_pdf()
+        result = (
+            preview_pdf_chunks()
+            if arguments.preview_chunks
+            else inspect_pdf()
+        )
     except IngestionPreconditionError as error:
-        print(f"Pré-condições da ingestão não atendidas: {error}", file=sys.stderr)
+        operation = "prévia dos chunks" if arguments.preview_chunks else "inspeção"
+        print(
+            f"Pré-condições da {operation} não atendidas: {error}",
+            file=sys.stderr,
+        )
         raise SystemExit(1) from None
     except PDFLoadError as error:
         print(f"Falha ao carregar o PDF: {error}", file=sys.stderr)
         raise SystemExit(1) from None
+    except MarkdownExportError as error:
+        print(f"Falha ao gerar o Markdown: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
     except PDFChunkingError as error:
         print(f"Falha ao dividir o PDF: {error}", file=sys.stderr)
         raise SystemExit(1) from None
+    except PDFChunkValidationError as error:
+        print(f"Falha ao validar os chunks: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
 
-    print(
-        f"PDF carregado: {result.total_pages} páginas; "
-        f"{len(result.pages_with_text)} contêm texto."
+    inspection = (
+        result.inspection
+        if isinstance(result, PDFChunkPreviewResult)
+        else result
     )
     print(
-        f"Chunks brutos gerados: {len(result.chunks)}."
+        f"PDF carregado: {inspection.total_pages} páginas; "
+        f"{len(inspection.pages_with_text)} contêm texto."
     )
-    print("Embeddings e persistência ainda não foram executados.")
+    if inspection.empty_page_numbers:
+        empty_pages = ", ".join(
+            str(page_number + 1)
+            for page_number in inspection.empty_page_numbers
+        )
+        print(f"Páginas sem texto (numeração a partir de 1): {empty_pages}.")
+    else:
+        print("Páginas sem texto: nenhuma.")
+    print(f"Markdown da extração validado: {inspection.markdown_path}")
+
+    if isinstance(result, PDFChunkPreviewResult):
+        print(f"Chunks validados: {len(result.chunks)}.")
+        print(
+            "Comprimento dos chunks: "
+            f"mínimo {result.validation.min_characters}, "
+            f"média {result.validation.mean_characters:.1f}, "
+            f"máximo {result.validation.max_characters} caracteres."
+        )
+        print(f"Prévia integral dos chunks: {result.markdown_path}")
+        print(
+            "Prévia local concluída; embeddings e persistência "
+            "não foram executados."
+        )
+    else:
+        print(
+            "Modo de inspeção concluído; chunking, embeddings e persistência "
+            "não foram executados."
+        )
 
 
 if __name__ == "__main__":
