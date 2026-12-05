@@ -1,8 +1,11 @@
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_core.documents import Document
 
 REQUIRED_INGEST_ENV_VARS = (
     "PDF_PATH",
@@ -15,6 +18,16 @@ REQUIRED_INGEST_ENV_VARS = (
 
 class IngestionPreconditionError(ValueError):
     """Pré-condição ausente ou inválida para iniciar a ingestão."""
+
+
+class PDFLoadError(ValueError):
+    """Falha ao carregar páginas ou validar o texto extraído do PDF."""
+
+
+@dataclass(frozen=True)
+class PDFPageLoadResult:
+    total_pages: int
+    pages_with_text: list[Document]
 
 
 def validate_ingest_preconditions() -> Path:
@@ -46,21 +59,79 @@ def validate_ingest_preconditions() -> Path:
     return pdf_path
 
 
-def ingest_pdf() -> Path:
-    """Executa somente a validação inicial enquanto as próximas etapas não existem."""
-    return validate_ingest_preconditions()
+def load_pdf_pages(pdf_path: Path) -> PDFPageLoadResult:
+    """Carrega páginas, preservando metadados e descartando páginas sem texto."""
+    try:
+        loaded_pages = PyPDFLoader(str(pdf_path)).load()
+    except Exception as error:
+        raise PDFLoadError(
+            f"Falha ao carregar o PDF ({type(error).__name__})."
+        ) from None
+
+    if not loaded_pages:
+        raise PDFLoadError("O PDF não contém páginas.")
+
+    pages_with_text = []
+    for position, page in enumerate(loaded_pages):
+        content = page.page_content
+        if not isinstance(content, str):
+            raise PDFLoadError(
+                f"A página na posição {position} não contém texto válido."
+            )
+        if not content.strip():
+            continue
+
+        metadata = page.metadata if isinstance(page.metadata, dict) else {}
+        source = metadata.get("source")
+        if not isinstance(source, str) or not source.strip():
+            raise PDFLoadError(
+                f"A página na posição {position} não contém o metadado source."
+            )
+
+        page_number = metadata.get("page")
+        if (
+            isinstance(page_number, bool)
+            or not isinstance(page_number, int)
+            or page_number < 0
+        ):
+            raise PDFLoadError(
+                f"A página na posição {position} não contém um metadado "
+                "page zero-based válido."
+            )
+
+        pages_with_text.append(page)
+
+    if not pages_with_text:
+        raise PDFLoadError("O PDF foi carregado, mas não contém texto extraível.")
+
+    return PDFPageLoadResult(
+        total_pages=len(loaded_pages),
+        pages_with_text=pages_with_text,
+    )
+
+
+def ingest_pdf() -> PDFPageLoadResult:
+    """Valida a configuração e carrega o texto do PDF, sem etapas posteriores."""
+    pdf_path = validate_ingest_preconditions()
+    return load_pdf_pages(pdf_path)
 
 
 def main() -> None:
     try:
-        ingest_pdf()
+        result = ingest_pdf()
     except IngestionPreconditionError as error:
         print(f"Pré-condições da ingestão não atendidas: {error}", file=sys.stderr)
         raise SystemExit(1) from None
+    except PDFLoadError as error:
+        print(f"Falha ao carregar o PDF: {error}", file=sys.stderr)
+        raise SystemExit(1) from None
 
     print(
-        "Pré-condições validadas; as demais etapas da ingestão ainda não foram "
-        "executadas."
+        f"PDF carregado: {result.total_pages} páginas; "
+        f"{len(result.pages_with_text)} contêm texto."
+    )
+    print(
+        "Chunking, embeddings e persistência ainda não foram executados."
     )
 
 
