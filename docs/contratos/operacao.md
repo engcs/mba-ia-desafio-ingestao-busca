@@ -2,7 +2,7 @@
 
 ## Estado e escopo
 
-Este documento define o fluxo esperado de ingestão e consulta do MVP. Os scripts ainda não implementam o fluxo completo; as etapas de pré-condições e carregamento por página foram implementadas e cobertas por testes automatizados. As demais regras abaixo são contrato para orientar implementação e validação, não evidência de comportamento já executado.
+Este documento define o fluxo esperado de ingestão e consulta do MVP. Os scripts ainda não implementam o fluxo completo; as etapas de pré-condições, carregamento por página e chunking bruto foram implementadas e cobertas por testes automatizados. As demais regras abaixo são contrato para orientar implementação e validação, não evidência de comportamento já executado.
 
 ## Ingestão
 
@@ -20,20 +20,22 @@ uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
 
 **Resultado:** seis testes aprovados. Eles simulam `load_dotenv` e usam arquivos temporários; não carregam o `.env` local nem um PDF real.
 
-### Carregamento e validação do texto extraído (implementados)
+### Carregamento, validação e chunking bruto (implementados)
 
 `load_pdf_pages()` usa `PyPDFLoader` no modo por página. A função falha se o loader não retornar páginas ou se nenhuma página tiver texto não branco. Páginas individuais sem texto são ignoradas; as páginas restantes mantêm o conteúdo original e a numeração zero-based fornecida pelo loader.
 
 Para cada página com texto, `source` deve ser uma string não vazia e `page` deve ser um inteiro não negativo, sem preenchimento automático de metadados ausentes. Falhas do loader são apresentadas com o tipo da exceção, sem reproduzir mensagens que possam expor conteúdo. O fluxo não inclui OCR.
 
-O comando imprime somente a quantidade total de páginas e quantas contêm texto. Chunking, embeddings e persistência ainda não são executados. Dez testes adicionais cobrem o carregamento simulado e a saída do CLI; os 16 testes de ingestão e os 33 testes da suíte passaram.
+`chunk_pdf_pages()` usa `RecursiveCharacterTextSplitter` com `chunk_size=1000` e `chunk_overlap=150`, dividindo cada página separadamente. Os chunks mantêm `source` e `page` e recebem `chunk_index` global, zero-based. O overlap é um parâmetro do splitter, não uma quantidade exata garantida. Falhas são reportadas sem reproduzir conteúdo do documento.
 
-**Validação local pendente:** a tentativa de executar o CLI parou na pré-validação porque `PDF_PATH`, `DATABASE_URL` e `PG_VECTOR_COLLECTION_NAME` não estavam configuradas no ambiente. Nenhum PDF foi lido; Gemini e PostgreSQL não foram acessados. Depois de configurar essas variáveis localmente, executar `uv run --locked python src/ingest.py` para confirmar a contagem de páginas real.
+O CLI imprime somente as quantidades de páginas, páginas com texto e chunks. Embeddings e persistência ainda não são executados. Os testes automatizados cobrem o carregamento simulado, divisão, metadados, ordem e saída do CLI: 23 testes de ingestão e 40 testes da suíte passaram.
+
+**Validação local:** a execução direta de `load_pdf_pages()` e `chunk_pdf_pages()` sobre `document.pdf` confirmou 34 páginas com texto e 67 chunks, de 429 a 999 caracteres, com metadados e índices válidos. Essa validação não leu o `.env`, não chamou Gemini nem acessou PostgreSQL. A revisão visual das amostras do PDF também foi aprovada pelo usuário.
 
 1. Carregar o PDF indicado por `PDF_PATH` com `PyPDFLoader`, no modo por página.
 2. Preservar a origem (`source`) e a página (`page`, base zero) nos metadados. A biblioteca também fornece `page_label`; ele não substitui o número de página zero-based do contrato.
-3. Dividir cada página em chunks de 1.000 caracteres com overlap de 150 entre chunks contíguos da mesma página, conforme o requisito do desafio. A contagem é por caracteres, não por tokens.
-4. Atribuir `chunk_index` em sequência ao longo do PDF e conservar `source` e `page` em cada chunk.
+3. **Implementado:** dividir cada página em chunks de até 1.000 caracteres, com overlap configurado de 150 entre chunks contíguos da mesma página, conforme o requisito do desafio. A contagem é por caracteres, não por tokens; o overlap efetivo pode variar.
+4. **Implementado:** atribuir `chunk_index` em sequência ao longo do PDF e conservar `source` e `page` em cada chunk.
 5. Gerar embeddings de documento com o adaptador compartilhado de `src/embeddings.py`, que solicita 1.536 dimensões, usa `RETRIEVAL_DOCUMENT`, valida os vetores e os normaliza localmente em L2, conforme o [contrato vetorial](dados.md#contrato-vetorial).
 6. Substituir o conteúdo da collection dedicada e persistir cada chunk, embedding e metadados conforme o [contrato de dados](dados.md).
 
@@ -82,8 +84,8 @@ Não há metas aprovadas de latência, recall ou concorrência. A inclusão futu
 ## Validação do adaptador e da ingestão; pendências antes de declarar o fluxo funcional
 
 - [x] Implementar e testar a validação inicial de configuração e caminho em `src/ingest.py` (seis testes unitários; sem leitura de PDF ou chamadas externas).
-- [x] Implementar e testar o carregamento por página e a validação de texto/metadados com `PyPDFLoader` simulado (16 testes de ingestão e 33 testes totais aprovados).
-- [ ] Confirmar a leitura com o PDF real configurado; a última execução foi bloqueada por configurações locais ausentes.
+- [x] Implementar e testar o carregamento por página e o chunking bruto com `PyPDFLoader` simulado (23 testes de ingestão e 40 testes totais aprovados).
+- [x] Confirmar diretamente a leitura e divisão do PDF real: 34 páginas com texto e 67 chunks; sem `.env`, Gemini ou PostgreSQL.
 - [x] Aprovar 17 testes unitários do adaptador, incluindo dimensão, valores finitos, vetor não nulo, normalização L2, entradas vazias, preservação da ordem e tarefas presentes nos requests construídos.
 - [x] Validar com Gemini real, em uma chamada de documentos e uma de consulta, a integridade estrutural e o ranking semântico preliminar.
 - [x] Verificar no código-fonte do `langchain-postgres==0.0.15` que o PGVector usa as chamadas padrão da interface; nenhuma collection foi criada ou alterada.

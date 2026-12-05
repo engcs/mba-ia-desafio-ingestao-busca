@@ -24,7 +24,7 @@ Cada chunk persistido contém:
 | `page` | Inteiro, base zero | Página de origem produzida pelo `PyPDFLoader` |
 | `chunk_index` | Inteiro, base zero | Posição do chunk na sequência da ingestão |
 
-`source`, `page` e `chunk_index` são metadados do chunk. A aplicação deverá atribuir `chunk_index`; o splitter não o cria por conta própria. O contrato não define hash de conteúdo, ID estável de documento, tabela própria de documentos nem campos adicionais.
+`source`, `page` e `chunk_index` são metadados do chunk. A aplicação atribui `chunk_index` global durante a divisão; o splitter não o cria por conta própria. O contrato não define hash de conteúdo, ID estável de documento, tabela própria de documentos nem campos adicionais.
 
 ## Contrato vetorial
 

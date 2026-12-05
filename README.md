@@ -224,7 +224,7 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
    Com a alternativa pip e o ambiente ativado, use `python src/ingest.py`.
 
-   O script verifica as configurações obrigatórias, carrega as páginas com `PyPDFLoader` e confirma que há texto extraível e metadados `source` e `page` válidos nas páginas com conteúdo. Páginas em branco são ignoradas sem renumerar as páginas seguintes. Esta etapa ainda não divide em chunks, chama o Gemini ou conecta ao PostgreSQL; não há OCR para PDFs digitalizados.
+   O script verifica as configurações obrigatórias, carrega as páginas com `PyPDFLoader` e confirma que há texto extraível e metadados `source` e `page` válidos nas páginas com conteúdo. Páginas em branco são ignoradas sem renumerar as páginas seguintes. Cada página com texto é dividida separadamente em chunks de até 1.000 caracteres, com overlap configurado de 150; os metadados são preservados e `chunk_index` é atribuído globalmente em base zero. O comando informa apenas as contagens de páginas e chunks: ainda não gera embeddings nem acessa Gemini ou PostgreSQL. Não há OCR para PDFs digitalizados.
 
 4. Inicie o chat no terminal:
 
@@ -234,15 +234,15 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
    Com a alternativa pip e o ambiente ativado, use `python src/chat.py`.
 
-> **Validação automatizada da leitura:** 16 testes de ingestão passaram, e a suíte completa passou com 33 testes. Para executar os testes de ingestão sem chamadas externas:
+> **Validação automatizada da ingestão:** 23 testes de ingestão passaram, e a suíte completa passou com 40 testes. Para executar os testes de ingestão sem chamadas externas:
 >
 > ```console
 > uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
 > ```
 >
-> Esses testes simulam `load_dotenv` e `PyPDFLoader` e usam arquivos temporários; não leem o `.env` local nem validam um PDF real. A leitura local de um PDF ainda precisa ser confirmada com a configuração completa.
+> Esses testes simulam `load_dotenv` e `PyPDFLoader`, usam arquivos temporários e exercitam o splitter com textos sintéticos; não leem o `.env` local nem o PDF do projeto. Uma validação direta separada de `document.pdf` confirmou 34 páginas com texto e 67 chunks de 429–999 caracteres, sem ler `.env`, chamar Gemini ou acessar PostgreSQL.
 >
-> **Estado da implementação:** o adaptador de embeddings e as etapas de pré-condições e leitura por página foram implementados e testados automaticamente. A leitura de um PDF real, a divisão em chunks, a persistência, a busca, o chat e o fluxo ponta a ponta ainda estão pendentes; os comandos restantes descrevem o fluxo esperado, não uma aplicação RAG já funcional.
+> **Estado da implementação:** o adaptador de embeddings, as pré-condições, a leitura por página e a divisão bruta em chunks estão implementados e testados. A geração de embeddings para os chunks, a persistência, a busca, o chat e o fluxo ponta a ponta ainda estão pendentes; os comandos restantes descrevem o fluxo esperado, não uma aplicação RAG já funcional.
 
 ## Decisões arquiteturais
 
