@@ -195,28 +195,15 @@ Crie o arquivo local a partir do template:
 Copy-Item .env.example .env
 ```
 
-Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MODEL` e `GOOGLE_EMBEDDING_MODEL` conforme os valores do `.env.example`. A chave pode ser criada no [Google AI Studio](https://aistudio.google.com/apikey). Preencha também a URL do banco, o nome da collection e o caminho do PDF. Não versione esse arquivo nem compartilhe chaves de API. O `.gitignore` já exclui `.env`.
+O modo de inspeção atual exige somente `PDF_PATH`, que pode ser definido no ambiente ou no `.env`. Não exige chave Gemini nem configuração ou execução do PostgreSQL. Os valores `GOOGLE_API_KEY`, `GOOGLE_LLM_MODEL`, `GOOGLE_EMBEDDING_MODEL`, a URL do banco e o nome da collection serão necessários quando os modos de ingestão e chat correspondentes forem implementados. Não versione o `.env` nem compartilhe chaves de API. O `.gitignore` já exclui esse arquivo.
 
-`GOOGLE_EMBEDDING_MODEL` é carregada pelo adaptador compartilhado. A configuração `GOOGLE_LLM_MODEL` ainda deverá ser carregada e usada quando o chat for implementado; a integração do adaptador não altera essa pendência.
+`GOOGLE_EMBEDDING_MODEL` já é carregada pelo adaptador compartilhado. A configuração `GOOGLE_LLM_MODEL` ainda deverá ser carregada e usada quando o chat for implementado.
 
 ## Ordem de execução
 
-1. Suba o banco de dados:
+1. Configure `PDF_PATH` para apontar a um PDF local.
 
-   ```powershell
-   docker compose up -d
-   docker compose ps
-   ```
-
-2. O serviço `bootstrap_vector_ext` instala pgVector automaticamente no banco `rag` depois que o PostgreSQL fica saudável. Confirme que a extensão foi instalada:
-
-   ```powershell
-   docker exec postgres_rag psql -U postgres -d rag -c "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') AS pgvector_instalado;"
-   ```
-
-   O resultado esperado é `t`. Se retornar `f`, consulte os logs com `docker compose logs bootstrap_vector_ext` e resolva a instalação antes de executar a ingestão.
-
-3. Carregue o PDF e valide a extração de texto:
+2. Execute a inspeção — não é necessário iniciar Docker nem configurar serviços externos:
 
    ```console
    uv run --locked python src/ingest.py
@@ -224,25 +211,36 @@ Para a seleção Gemini deste projeto, preencha `GOOGLE_API_KEY`, `GOOGLE_LLM_MO
 
    Com a alternativa pip e o ambiente ativado, use `python src/ingest.py`.
 
-   O script verifica as configurações obrigatórias, carrega as páginas com `PyPDFLoader` e confirma que há texto extraível e metadados `source` e `page` válidos nas páginas com conteúdo. Páginas em branco são ignoradas sem renumerar as páginas seguintes. Cada página com texto é dividida separadamente em chunks de até 1.000 caracteres, com overlap configurado de 150; os metadados são preservados e `chunk_index` é atribuído globalmente em base zero. O comando informa apenas as contagens de páginas e chunks: ainda não gera embeddings nem acessa Gemini ou PostgreSQL. Não há OCR para PDFs digitalizados.
+   O comando executa o **modo de inspeção**: carrega as páginas com `PyPDFLoader`, valida que os metadados `page` preservam a ordem base zero e que páginas com texto têm `source`. Páginas vazias são listadas em numeração humana (base um); PDF sem texto utilizável é rejeitado. A extração é salva em `ingest/` como Markdown UTF-8, com título por página e texto literal em blocos; por exemplo, `document.pdf` gera `ingest/document.md`. A cada execução, o conteúdo do arquivo é comparado com o Markdown da extração atual: conteúdo idêntico é reutilizado e conteúdo divergente não é sobrescrito. O modo informa contagens e o caminho do Markdown validado e encerra sem fragmentar, chamar Gemini ou acessar PostgreSQL. Não há OCR para PDFs digitalizados.
 
-4. Inicie o chat no terminal:
+3. Para revisar os chunks, execute a prévia local:
 
    ```console
-   uv run --locked python src/chat.py
+   uv run --locked python src/ingest.py --preview-chunks
    ```
 
-   Com a alternativa pip e o ambiente ativado, use `python src/chat.py`.
+   Com a alternativa pip e o ambiente ativado, use `python src/ingest.py --preview-chunks`. O comando exige somente `PDF_PATH`, reutiliza a inspeção e grava `ingest/<nome>.chunks.md`. O relatório mostra o conteúdo integral de cada chunk, sua página, índice, intervalo de caracteres na página e overlap observado. Também valida limites, metadados, offsets e cobertura do texto não branco. Não chama Gemini nem acessa o PostgreSQL. Se o relatório já existir com conteúdo diferente, a execução falha sem sobrescrevê-lo.
 
-> **Validação automatizada da ingestão:** 23 testes de ingestão passaram, e a suíte completa passou com 40 testes. Para executar os testes de ingestão sem chamadas externas:
+   O relatório repete o texto do PDF e as áreas de overlap. Revise o conteúdo antes de versioná-lo. O cabeçalho e os metadados de apresentação não fazem parte do texto destinado aos embeddings.
+
+4. O PostgreSQL com pgVector e o serviço `bootstrap_vector_ext` estão configurados para as etapas futuras de persistência. Quando a integração for implementada, confirme a extensão com:
+
+   ```powershell
+   docker compose up -d
+   docker exec postgres_rag psql -U postgres -d rag -c "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') AS pgvector_instalado;"
+   ```
+
+   O resultado esperado é `t`. Se retornar `f`, consulte `docker compose logs bootstrap_vector_ext` e resolva a instalação.
+
+> **Validação automatizada da inspeção e ingestão:** 42 testes de ingestão passaram, e a suíte completa passou com 59 testes. Para executá-los sem chamadas externas:
 >
 > ```console
 > uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
 > ```
 >
-> Esses testes simulam `load_dotenv` e `PyPDFLoader`, usam arquivos temporários e exercitam o splitter com textos sintéticos; não leem o `.env` local nem o PDF do projeto. Uma validação direta separada de `document.pdf` confirmou 34 páginas com texto e 67 chunks de 429–999 caracteres, sem ler `.env`, chamar Gemini ou acessar PostgreSQL.
+> Esses testes simulam `load_dotenv` e `PyPDFLoader`, usam arquivos temporários e exercitam o splitter com textos sintéticos; não leem o `.env` local nem o PDF do projeto. Uma validação local separada, com a geração dos relatórios direcionada a um diretório temporário, confirmou no PDF real 34 páginas com texto e 67 chunks de 429–999 caracteres; os offsets corresponderam às páginas e todo o conteúdo não branco foi coberto. Não houve chamada a Gemini nem acesso ao PostgreSQL.
 >
-> **Estado da implementação:** o adaptador de embeddings, as pré-condições, a leitura por página e a divisão bruta em chunks estão implementados e testados. A geração de embeddings para os chunks, a persistência, a busca, o chat e o fluxo ponta a ponta ainda estão pendentes; os comandos restantes descrevem o fluxo esperado, não uma aplicação RAG já funcional.
+> **Estado da implementação:** o modo de inspeção e a opção local `--preview-chunks` estão implementados. O relatório dos chunks é um artefato de revisão, não uma entrada do pipeline. Ainda falta a revisão humana dos limites no relatório do PDF real. Os modos supervisionado e automático permanecem planejados; embeddings, persistência, busca, chat e validação ponta a ponta também estão pendentes.
 
 ## Decisões arquiteturais
 

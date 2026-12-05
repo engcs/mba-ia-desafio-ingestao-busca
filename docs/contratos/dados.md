@@ -26,6 +26,8 @@ Cada chunk persistido contém:
 
 `source`, `page` e `chunk_index` são metadados do chunk. A aplicação atribui `chunk_index` global durante a divisão; o splitter não o cria por conta própria. O contrato não define hash de conteúdo, ID estável de documento, tabela própria de documentos nem campos adicionais.
 
+Os offsets de início e fim usados pela opção local `--preview-chunks` servem somente para validar e exibir a correspondência entre o chunk e o texto da página. Eles não integram o objeto de metadados persistido (`cmetadata`).
+
 ## Contrato vetorial
 
 | Propriedade | Valor |

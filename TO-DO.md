@@ -24,13 +24,14 @@ Registro das decisões, pré-requisitos e etapas restantes para concluir e valid
 
 ### Modos de ingestão: ordem de entrega
 
-O [contrato dos modos de ingestão](docs/contratos/operacao.md#modos-de-execução-da-ingestão) descreve os três modos planejados. Entregar e validar cada modo antes de avançar para o seguinte:
+O [contrato dos modos de ingestão](docs/contratos/operacao.md#modos-de-execução-da-ingestão) descreve três modos. `--preview-chunks` é um comando local de diagnóstico, não um quarto modo de ingestão.
 
-1. [ ] **Modo de inspeção:** extrair e validar o PDF, gerar e verificar o Markdown da execução e informar seu caminho. Encerrar sem solicitar aprovação, gerar embeddings ou acessar o banco. Testar PDF sem texto, falhas de gravação e artefato divergente.
-2. [ ] **Modo supervisionado:** reutilizar a inspeção, apresentar o caminho do Markdown e exigir aprovação explícita antes da ingestão. Testar aprovação, reprovação, cancelamento e ausência de interação; nos três últimos casos, comprovar que não houve chamada de embeddings nem alteração da collection. Validar o fluxo completo quando a integração com embeddings e pgVector estiver disponível.
-3. [ ] **Modo automático:** somente após validar o supervisionado, oferecer execução não interativa por seleção explícita, com Markdown habilitado por padrão e configurável. Testar os dois estados da exportação e comprovar que qualquer falha obrigatória bloqueia embeddings e persistência.
+1. [x] **Modo de inspeção:** exige somente `PDF_PATH`; valida leitura, ordem e páginas vazias; gera Markdown e compara seus bytes com a extração desta execução. Informa contagens e caminho, depois encerra antes do chunking, embeddings ou banco. Coberto por testes, inclusive falhas e artefato divergente.
+   - [x] **Prévia local dos chunks:** `uv run --locked python src/ingest.py --preview-chunks` reutiliza a inspeção e salva `ingest/<nome>.chunks.md` com texto integral, página, índice, intervalos e overlap observado. Valida limites, ordem, metadados, correspondência dos offsets com a página e cobertura de todo o conteúdo não branco. Não chama serviços externos; cobertura sintética e PDF real foram validados.
+2. [ ] **Modo supervisionado:** reutilizar inspeção e prévia, apresentar ambos os artefatos e exigir aprovação explícita após validar e revisar os chunks, mas antes de embeddings ou banco. Após a aprovação, continuar com a mesma lista de chunks validada. Testar aprovação, reprovação, cancelamento e ausência de interação; nos três últimos casos, comprovar que não houve chamada de embeddings nem alteração da collection. Validar o fluxo integrado quando embeddings e pgVector estiverem disponíveis.
+3. [ ] **Modo automático:** somente após validar o supervisionado, oferecer execução não interativa por seleção explícita. A geração dos relatórios poderá ser configurável; suas validações continuarão obrigatórias. Qualquer falha obrigatória bloqueará embeddings e persistência.
 
-Os itens de integração abaixo continuam necessários ao fluxo completo, mas não bloqueiam o modo de inspeção.
+Os itens de integração abaixo continuam necessários ao fluxo completo, mas não bloqueiam a inspeção nem a prévia local dos chunks.
 
 ### Ingestão: evolução por experimentos
 
@@ -39,12 +40,15 @@ Os itens de integração abaixo continuam necessários ao fluxo completo, mas n�
 - [x] Confirmar a leitura local de um PDF real: 34 de 34 páginas com texto e metadados válidos. A revisão visual das páginas 1, 2, 24 e 34 aprovou a extração nas amostras; isso não valida retrieval nem todas as páginas.
 - [x] Experimentar em memória o `RecursiveCharacterTextSplitter`, com `chunk_size=1000` e `chunk_overlap=150` por página: 67 chunks, comprimentos de 429 a 999 caracteres e `source`/`page` preservados em 67/67. O overlap configurado resultou em 104–149 caracteres compartilhados. A revisão visual das amostras aprovou a apresentação; não houve chamada externa nem acesso ao PostgreSQL.
 - [x] Integrar a divisão por página com `RecursiveCharacterTextSplitter` em `src/ingest.py`: até 1.000 caracteres, overlap configurado de 150, metadados preservados e `chunk_index` global zero-based. Os testes cobrem limites, ordem, isolamento entre páginas, metadados e falhas; 23 testes de ingestão e 40 testes totais passaram. A validação local direta confirmou 67 chunks para 34 páginas.
+- [x] Gerar Markdown textual por página em `ingest/`, sem interpretar tabelas nem sobrescrever arquivo divergente; a extração local de 34 páginas foi conferida e a suíte passou com 45 testes.
+- [ ] Revisar o relatório integral dos chunks do PDF real e registrar cortes semanticamente problemáticos; a validação automática cobre estrutura e cobertura de texto, não qualidade semântica.
+- [ ] Decidir se títulos de página e sintaxe Markdown devem integrar o texto dos futuros embeddings; os chunks atuais ainda usam o texto extraído diretamente.
 - [ ] Gerar embeddings válidos e substituir o conteúdo da collection dedicada via PGVector.
 - [ ] Tratar e reportar falhas sem indicar sucesso quando a geração de embeddings ou a persistência falhar; manter explícito que a substituição da collection não é atômica.
 
 **Hipóteses de evolução, sem bloquear o MVP:** avaliar cada ideia separadamente e adotá-la só se resolver um problema observado.
 
-- **Markdown:** tornar o texto revisável por uma pessoa e comparar, nas mesmas amostras, a divisão por seções com os chunks brutos.
+- **Markdown:** avaliar a representação textual por página e sua relação com os futuros embeddings, sem inferir seções ou tabelas.
 - **YAML front matter:** selecionar atributos úteis do documento, definir sua origem e revisão e avaliar como propagá-los aos chunks sem inventar valores.
 - **Hashes:** distinguir a versão do PDF original da versão do Markdown revisado e rastrear de onde vieram os chunks, sem pressupor indexação incremental.
 

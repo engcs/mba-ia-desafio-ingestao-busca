@@ -2,35 +2,47 @@
 
 ## Estado e escopo
 
-Este documento define o fluxo esperado de ingestão e consulta do MVP. Os scripts ainda não implementam o fluxo completo; as etapas de pré-condições, carregamento por página e chunking bruto foram implementadas e cobertas por testes automatizados. As demais regras abaixo são contrato para orientar implementação e validação, não evidência de comportamento já executado.
+Este documento define o fluxo esperado de ingestão e consulta do MVP. O fluxo completo ainda não está implementado. As pré-condições, o carregamento por página, a exportação Markdown, o chunking bruto e a prévia local dos chunks estão implementados. A CLI executa o modo de inspeção por padrão; `--preview-chunks` é um comando de diagnóstico separado, não um quarto modo de ingestão. As demais regras abaixo são contrato para orientar implementação e validação, não evidência de comportamento já executado.
 
 ## Ingestão
 
 ### Pré-condições iniciais (implementadas)
 
-Antes de carregar o PDF, `src/ingest.py` verifica que `PDF_PATH`, `GOOGLE_API_KEY`, `GOOGLE_EMBEDDING_MODEL`, `DATABASE_URL` e `PG_VECTOR_COLLECTION_NAME` estão presentes e não vazias, e que `PDF_PATH` aponta para um arquivo existente. Caminhos relativos são interpretados em relação ao diretório de execução.
+`validate_ingest_preconditions()` verifica as cinco variáveis exigidas para a continuação futura da ingestão (`PDF_PATH`, `GOOGLE_API_KEY`, `GOOGLE_EMBEDDING_MODEL`, `DATABASE_URL` e `PG_VECTOR_COLLECTION_NAME`). O modo de inspeção usado pela CLI chama `validate_inspection_preconditions()`: exige somente `PDF_PATH` e confirma que aponta para um arquivo existente. Caminhos relativos são interpretados em relação ao diretório de execução.
 
-Essa verificação não valida a chave com o Google, não testa a conexão ou o schema do PostgreSQL, não confirma que o arquivo seja um PDF legível e não lê seu conteúdo. Não chama Gemini nem altera o banco. `GOOGLE_LLM_MODEL` não é requisito da ingestão; será necessário no chat.
+As pré-condições verificam presença e caminho; não validam a chave com o Google nem testam a conexão ou o schema do PostgreSQL. O modo de inspeção então abre o PDF localmente, mas não chama Gemini nem altera o banco. `GOOGLE_LLM_MODEL` não é requisito da inspeção nem da ingestão; será necessário no chat.
 
-Se faltar configuração, o erro informa os nomes das variáveis, nunca seus valores. A execução da etapa foi coberta por seis testes unitários:
+Se faltar configuração, o erro informa os nomes das variáveis, nunca seus valores. Oito testes unitários cobrem as pré-condições da ingestão e da inspeção:
 
 ```console
 uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
 ```
 
-**Resultado:** seis testes aprovados. Eles simulam `load_dotenv` e usam arquivos temporários; não carregam o `.env` local nem um PDF real.
+**Resultado:** oito testes aprovados. Eles simulam `load_dotenv` e usam arquivos temporários; não carregam o `.env` local nem um PDF real.
 
-### Carregamento, validação e chunking bruto (implementados)
+### Carregamento, Markdown e chunking bruto (implementados)
 
-`load_pdf_pages()` usa `PyPDFLoader` no modo por página. A função falha se o loader não retornar páginas ou se nenhuma página tiver texto não branco. Páginas individuais sem texto são ignoradas; as páginas restantes mantêm o conteúdo original e a numeração zero-based fornecida pelo loader.
+`load_pdf_pages()` usa `PyPDFLoader` no modo por página. A função falha se o loader não retornar páginas ou se nenhuma página tiver texto não branco. Páginas individuais sem texto são registradas e excluídas da lista de páginas com texto; as restantes mantêm o conteúdo original e a numeração zero-based fornecida pelo loader.
 
-Para cada página com texto, `source` deve ser uma string não vazia e `page` deve ser um inteiro não negativo, sem preenchimento automático de metadados ausentes. Falhas do loader são apresentadas com o tipo da exceção, sem reproduzir mensagens que possam expor conteúdo. O fluxo não inclui OCR.
+Para cada página carregada, `page` deve ser um inteiro que corresponda à posição da página no resultado do loader, garantindo ordem contínua em base zero; não há preenchimento automático de metadados ausentes. Para cada página com texto, `source` deve ser uma string não vazia. Falhas do loader são apresentadas com o tipo da exceção, sem reproduzir mensagens que possam expor conteúdo. O fluxo não inclui OCR.
+
+`export_pages_markdown()` grava o texto extraído em UTF-8 em `ingest/`, dentro do projeto, com o mesmo nome-base do PDF e extensão `.md`. Cada página com texto recebe um título de página (base um) e um bloco de texto literal; não são inferidas tabelas nem seções. PDFs de mesmo nome-base compartilham o destino: a execução reutiliza um arquivo idêntico e falha sem sobrescrever se o destino já tiver conteúdo diferente. O arquivo contém o texto do documento e pode ser versionado conforme a decisão do projeto.
 
 `chunk_pdf_pages()` usa `RecursiveCharacterTextSplitter` com `chunk_size=1000` e `chunk_overlap=150`, dividindo cada página separadamente. Os chunks mantêm `source` e `page` e recebem `chunk_index` global, zero-based. O overlap é um parâmetro do splitter, não uma quantidade exata garantida. Falhas são reportadas sem reproduzir conteúdo do documento.
 
-O CLI imprime somente as quantidades de páginas, páginas com texto e chunks. Embeddings e persistência ainda não são executados. Os testes automatizados cobrem o carregamento simulado, divisão, metadados, ordem e saída do CLI: 23 testes de ingestão e 40 testes da suíte passaram.
+### Prévia e validação local dos chunks (implementadas)
 
-**Validação local:** a execução direta de `load_pdf_pages()` e `chunk_pdf_pages()` sobre `document.pdf` confirmou 34 páginas com texto e 67 chunks, de 429 a 999 caracteres, com metadados e índices válidos. Essa validação não leu o `.env`, não chamou Gemini nem acessou PostgreSQL. A revisão visual das amostras do PDF também foi aprovada pelo usuário.
+`python src/ingest.py --preview-chunks` reutiliza a inspeção e divide cada página localmente. Exige somente `PDF_PATH`; não chama Gemini nem acessa o PostgreSQL. Além do Markdown da extração, grava `ingest/<nome>.chunks.md` com o conteúdo integral de cada chunk, seu índice global, a página de origem, o intervalo de caracteres `[início, fim)` em base zero e o overlap efetivo com o chunk anterior da página.
+
+Os offsets são obtidos pelo splitter para esta validação e removidos dos metadados dos objetos `Document`; somente `source`, `page` e `chunk_index` permanecem como metadados lógicos do chunk. Os títulos, métricas e cercas Markdown são elementos do relatório e não integram o texto dos chunks nem os embeddings.
+
+A validação falha antes de qualquer integração externa se houver chunks vazios, acima de 1.000 caracteres, fora de ordem, com índice ou origem inválidos, cujo conteúdo não corresponda ao intervalo indicado, ou se houver caracteres não brancos da página sem cobertura. Espaços em branco omitidos nas bordas são contados no relatório, pois o splitter pode removê-los. O overlap efetivo é calculado pelos intervalos de origem; pode diferir do valor configurado de 150.
+
+O arquivo idêntico é reutilizado; um destino existente com conteúdo divergente causa falha sem sobrescrita. O relatório contém o texto do PDF e repete regiões de overlap; sua revisão é humana e seu versionamento requer avaliar o conteúdo. Essa etapa confirma propriedades estruturais e cobertura, não a qualidade semântica dos limites nem a qualidade de recuperação.
+
+O modo de inspeção padrão imprime as quantidades de páginas e páginas com texto, a lista de páginas vazias em base um e o caminho do Markdown validado, sem imprimir conteúdo. Exige somente `PDF_PATH` e encerra antes do chunking. Os testes automatizados cobrem carregamento simulado, exportação, divisão, offsets, cobertura, metadados, ordem e saída do CLI: 42 testes de ingestão e 59 testes da suíte passaram. Os modos supervisionado e automático ainda não estão implementados.
+
+**Validação local:** a inspeção do PDF real confirmou 34 páginas com texto, nenhuma página vazia. A prévia local validou 67 chunks, de 429 a 999 caracteres, com offsets correspondentes às páginas e cobertura de todo o conteúdo não branco. Os relatórios foram gravados em diretório temporário nesta validação. Não houve chamada a Gemini nem acesso ao PostgreSQL. A avaliação semântica individual dos limites continua pendente.
 
 1. Carregar o PDF indicado por `PDF_PATH` com `PyPDFLoader`, no modo por página.
 2. Preservar a origem (`source`) e a página (`page`, base zero) nos metadados. A biblioteca também fornece `page_label`; ele não substitui o número de página zero-based do contrato.
@@ -83,7 +95,7 @@ Não há metas aprovadas de latência, recall ou concorrência. A inclusão futu
 
 ## Validação do adaptador e da ingestão; pendências antes de declarar o fluxo funcional
 
-- [x] Implementar e testar a validação inicial de configuração e caminho em `src/ingest.py` (seis testes unitários; sem leitura de PDF ou chamadas externas).
+- [x] Implementar e testar a validação inicial de configuração e caminho em `src/ingest.py` (seis testes unitários na etapa inicial; sem leitura de PDF ou chamadas externas).
 - [x] Implementar e testar o carregamento por página e o chunking bruto com `PyPDFLoader` simulado (23 testes de ingestão e 40 testes totais aprovados).
 - [x] Confirmar diretamente a leitura e divisão do PDF real: 34 páginas com texto e 67 chunks; sem `.env`, Gemini ou PostgreSQL.
 - [x] Aprovar 17 testes unitários do adaptador, incluindo dimensão, valores finitos, vetor não nulo, normalização L2, entradas vazias, preservação da ordem e tarefas presentes nos requests construídos.
@@ -96,19 +108,21 @@ Não há metas aprovadas de latência, recall ou concorrência. A inclusão futu
 
 ## Modos de execução da ingestão
 
-**Estado:** os três modos foram definidos para entrega incremental. Esta seção descreve o comportamento esperado, não opções já disponíveis na CLI.
+**Estado:** inspeção implementada; supervisionado e automático planejados para entrega incremental. A opção `--preview-chunks` executa validação local adicional, mas não oferece seleção nem continuidade dos três modos.
 
-| Ordem | Modo | Markdown | Aprovação humana | Continuidade |
-| --- | --- | --- | --- | --- |
-| 1 | Inspeção | Obrigatório | Não solicitada pelo comando | Informa o caminho do artefato e encerra após a validação local, sem fragmentar, chamar Gemini ou acessar o banco. |
-| 2 | Supervisionado | Obrigatório | Explícita, após informar o caminho do artefato | Só continua para fragmentação, embeddings e persistência após aprovação. |
-| 3 | Automático | Habilitado por padrão, mas configurável | Não solicitada | Continua após as validações obrigatórias, sem interação. Exige seleção explícita do modo. |
+| Ordem | Modo | Markdown por página | Relatório de chunks | Aprovação humana | Continuidade |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Inspeção | Obrigatório | Não gerado pelo modo; disponível separadamente via `--preview-chunks` | Não solicitada | **Implementado:** valida PDF e Markdown desta execução, informa contagens e caminho e encerra antes de fragmentar. |
+| 2 | Supervisionado | Obrigatório | Obrigatório para revisão | Explícita, depois da validação e revisão dos chunks | Planejado: só continua com os mesmos chunks validados após aprovação. |
+| 3 | Automático | Configurável | Opcional; as validações dos chunks são obrigatórias | Não solicitada | Planejado: continua sem interação após as validações obrigatórias. |
 
-O modo supervisionado será o padrão do MVP quando estiver disponível. Os modos compartilham a extração e as validações, sem duplicar o pipeline. A inspeção não exige credenciais de serviços externos nem conexão com o PostgreSQL.
+O modo supervisionado será o padrão do MVP quando estiver disponível. Os modos compartilharão a extração e as validações, sem duplicar o pipeline. A inspeção e a prévia local dos chunks exigem somente `PDF_PATH`, sem credenciais de serviços externos nem conexão com o PostgreSQL.
 
-**Controle de qualidade comum:** validar abertura, leitura, ordem das páginas e disponibilidade de texto, sinalizando páginas vazias. Uma página vazia isolada não invalida o PDF; ausência de texto utilizável interrompe a execução. Quando habilitado, o Markdown deve corresponder à extração atual em conteúdo e ordem. Um artefato idêntico pode ser reutilizado se essa correspondência for verificada na execução corrente; a mera existência do arquivo não basta. O Markdown é um artefato de inspeção, não uma entrada da fragmentação.
+**Controle de qualidade implementado na inspeção:** validar abertura e leitura, exigir que `page` corresponda à posição base zero no resultado do loader e verificar que páginas com texto têm `source`. Páginas vazias são registradas e informadas sem renumeração; uma página vazia isolada não invalida o PDF. Ausência de texto utilizável interrompe a execução. O Markdown é gerado a partir das páginas desta execução, e seus bytes são lidos e comparados com a representação esperada. Arquivo idêntico é reutilizado; arquivo divergente causa falha sem sobrescrita. Essa comparação confirma fidelidade à extração, não a qualidade semântica da extração em relação ao PDF. O Markdown é artefato de inspeção, não entrada da fragmentação.
 
 **Interrupção segura:** falha em validação obrigatória ou, no modo supervisionado, recusa, cancelamento, falta de confirmação ou ambiente não interativo impedem o avanço. O comando informa o motivo sem gerar embeddings nem criar, excluir ou modificar dados no banco. A validação automática não substitui a conferência humana da qualidade da extração.
+
+No modo supervisionado, a aprovação ocorrerá depois da geração e validação dos artefatos e da revisão humana do relatório de chunks, mas antes da chamada de embeddings ou do acesso ao banco. Uma recusa ou ausência de confirmação interromperá o processo. No modo automático, omitir a gravação do relatório não dispensará as validações estruturais e de cobertura.
 
 ## Referências
 
