@@ -1768,6 +1768,12 @@ class AutomaticIngestionTests(unittest.TestCase):
                 side_effect=lambda *_: (events.append("preflight") or persistence),
             ),
             patch(
+                "src.ingest._find_reusable_embeddings_snapshot",
+                side_effect=lambda *_args, **_kwargs: (
+                    events.append("snapshot_lookup") or None
+                ),
+            ),
+            patch(
                 "src.ingest.embed_approved_chunks",
                 side_effect=lambda *_args, **kwargs: (
                     events.append("embeddings")
@@ -1797,6 +1803,7 @@ class AutomaticIngestionTests(unittest.TestCase):
         self.assertIsInstance(result, AutomaticIngestionResult)
         self.assertIs(result.preview, preview)
         self.assertEqual(result.artifact_path, Path("snapshot.json"))
+        self.assertFalse(result.snapshot_reused)
         self.assertIs(result.persistence, persistence)
         self.assertEqual(
             events,
@@ -1804,6 +1811,7 @@ class AutomaticIngestionTests(unittest.TestCase):
                 "configuration",
                 "reports_and_chunks",
                 "preflight",
+                "snapshot_lookup",
                 "embeddings",
                 "snapshot",
                 "snapshot_validation",
@@ -1816,6 +1824,175 @@ class AutomaticIngestionTests(unittest.TestCase):
             database_url="postgresql+psycopg://safe-test-url",
             collection_name="project_collection",
         )
+
+    def test_automatic_flow_reuses_matching_snapshot_without_embeddings(
+        self,
+    ) -> None:
+        preview = MagicMock()
+        preview.chunks = [MagicMock()]
+        artifact = PostgresSnapshotIngestionTests.artifact()
+        persistence = PostgresPreflightResult(
+            database="rag",
+            user="postgres",
+            cluster_identifier="cluster-id",
+            pgvector_version="0.8.7",
+            collection_exists=True,
+            collection_embedding_count=1,
+        )
+        snapshot_path = Path("existing.embeddings.json")
+        environment = {
+            "PDF_PATH": "sample.pdf",
+            "GOOGLE_API_KEY": "test-key",
+            "GOOGLE_EMBEDDING_MODEL": "gemini-test-model",
+            "DATABASE_URL": "postgresql+psycopg://safe-test-url",
+            "PG_VECTOR_COLLECTION_NAME": "project_collection",
+        }
+
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch("src.ingest.load_dotenv"),
+            patch("src.ingest.validate_ingest_preconditions"),
+            patch("src.ingest.preview_pdf_chunks", return_value=preview),
+            patch(
+                "src.ingest.preflight_postgres_collection",
+                return_value=persistence,
+            ),
+            patch(
+                "src.ingest._find_reusable_embeddings_snapshot",
+                return_value=(artifact, snapshot_path),
+            ) as find_snapshot,
+            patch("src.ingest.embed_approved_chunks") as embed,
+            patch("src.ingest.export_embeddings_json") as export,
+            patch(
+                "src.ingest.persist_snapshot_to_postgres",
+                return_value=persistence,
+            ) as persist,
+        ):
+            result = run_automatic_ingestion()
+
+        find_snapshot.assert_called_once()
+        embed.assert_not_called()
+        export.assert_not_called()
+        persist.assert_called_once_with(
+            artifact,
+            database_url="postgresql+psycopg://safe-test-url",
+            collection_name="project_collection",
+        )
+        self.assertTrue(result.snapshot_reused)
+        self.assertEqual(result.artifact_path, snapshot_path)
+
+    def test_snapshot_lookup_prefers_explicit_path_and_validates_input(
+        self,
+    ) -> None:
+        from src.ingest import _find_reusable_embeddings_snapshot
+
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = SupervisedSimulationTests()
+            fixture.setUp()
+            preview = fixture.preview(directory)
+            artifact = EmbeddingArtifact(
+                source_pdf="sample.pdf",
+                embedding={"model": "gemini-test-model"},
+                chunks=[span.document for span in preview.chunks],
+                vectors=[
+                    [1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 1)
+                    for _ in preview.chunks
+                ],
+            )
+            explicit_path = Path(directory) / "chosen.json"
+            explicit_path.write_text("{}", encoding="utf-8")
+            with patch(
+                "src.ingest.load_embeddings_json",
+                return_value=artifact,
+            ) as load_snapshot:
+                result = _find_reusable_embeddings_snapshot(
+                    preview,
+                    model="gemini-test-model",
+                    explicit_path=explicit_path,
+                )
+
+        self.assertEqual(result, (artifact, explicit_path))
+        load_snapshot.assert_called_once_with(explicit_path)
+
+    def test_snapshot_lookup_rejects_explicit_snapshot_for_other_chunks(
+        self,
+    ) -> None:
+        from src.ingest import _find_reusable_embeddings_snapshot
+
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = SupervisedSimulationTests()
+            fixture.setUp()
+            preview = fixture.preview(directory)
+            explicit_path = Path(directory) / "chosen.json"
+            explicit_path.touch()
+            artifact = PostgresSnapshotIngestionTests.artifact()
+            with (
+                patch("src.ingest.load_embeddings_json", return_value=artifact),
+                self.assertRaisesRegex(
+                    EmbeddingArtifactError,
+                    "não corresponde ao PDF",
+                ),
+            ):
+                _find_reusable_embeddings_snapshot(
+                    preview,
+                    model="gemini-test-model",
+                    explicit_path=explicit_path,
+                )
+
+    def test_snapshot_lookup_uses_newest_matching_timestamped_file(self) -> None:
+        from src.ingest import _find_reusable_embeddings_snapshot
+
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = SupervisedSimulationTests()
+            fixture.setUp()
+            preview = fixture.preview(directory)
+            artifact = EmbeddingArtifact(
+                source_pdf="sample.pdf",
+                embedding={"model": "gemini-test-model"},
+                chunks=[span.document for span in preview.chunks],
+                vectors=[
+                    [1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 1)
+                    for _ in preview.chunks
+                ],
+            )
+            older = Path(directory) / "sample.embeddings.20260101T000000Z.json"
+            newer = Path(directory) / "sample.embeddings.20260201T000000Z.json"
+            older.touch()
+            newer.touch()
+            with (
+                patch("src.ingest.MARKDOWN_OUTPUT_DIR", Path(directory)),
+                patch("src.ingest.load_embeddings_json", return_value=artifact) as load,
+            ):
+                result = _find_reusable_embeddings_snapshot(
+                    preview,
+                    model="gemini-test-model",
+                )
+
+        self.assertEqual(result, (artifact, newer))
+        load.assert_called_once_with(newer)
+
+    def test_cli_forwards_explicit_snapshot_to_automatic_mode(self) -> None:
+        result = AutomaticIngestionResult(
+            preview=MagicMock(chunks=[MagicMock()]),
+            artifact_path=Path("existing.json"),
+            snapshot_reused=True,
+            persistence=PostgresPreflightResult(
+                database="rag",
+                user="postgres",
+                cluster_identifier="cluster-id",
+                pgvector_version="0.8.7",
+                collection_exists=True,
+                collection_embedding_count=1,
+            ),
+        )
+        with (
+            patch("src.ingest.run_automatic_ingestion", return_value=result) as run,
+            redirect_stdout(StringIO()) as stdout,
+        ):
+            main(["--automatic", "--snapshot", "existing.json"])
+
+        run.assert_called_once_with(snapshot_path=Path("existing.json"))
+        self.assertIn("snapshot reutilizado", stdout.getvalue())
 
     def test_automatic_flow_stops_before_embeddings_when_preflight_fails(
         self,

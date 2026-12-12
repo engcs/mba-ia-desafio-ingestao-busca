@@ -147,6 +147,7 @@ class PDFIngestionResult:
 class AutomaticIngestionResult:
     preview: PDFChunkPreviewResult
     artifact_path: Path
+    snapshot_reused: bool
     persistence: PostgresPreflightResult
 
 
@@ -1554,8 +1555,80 @@ def run_supervised_ingestion(
     )
 
 
+def _snapshot_matches_automatic_input(
+    artifact: EmbeddingArtifact,
+    preview: PDFChunkPreviewResult,
+    model: str,
+) -> bool:
+    """Confere se o snapshot representa exatamente os chunks desta execução."""
+    if (
+        artifact.source_pdf != preview.inspection.pdf_path.name
+        or artifact.embedding.get("model") != model
+        or len(artifact.chunks) != len(preview.chunks)
+    ):
+        return False
+    return all(
+        document.page_content == span.document.page_content
+        and document.metadata == span.document.metadata
+        for document, span in zip(artifact.chunks, preview.chunks, strict=True)
+    )
+
+
+def _find_reusable_embeddings_snapshot(
+    preview: PDFChunkPreviewResult,
+    *,
+    model: str,
+    explicit_path: Path | None = None,
+) -> tuple[EmbeddingArtifact, Path] | None:
+    """Usa um snapshot explícito ou o mais recente que corresponda aos chunks."""
+    if explicit_path is not None:
+        if not explicit_path.is_file():
+            raise EmbeddingArtifactError(
+                "O snapshot indicado para reutilização não existe ou não é arquivo."
+            )
+        candidates = [explicit_path]
+    else:
+        prefix = f"{preview.inspection.pdf_path.stem}.embeddings."
+        try:
+            candidates = sorted(
+                (
+                    path
+                    for path in MARKDOWN_OUTPUT_DIR.iterdir()
+                    if path.is_file()
+                    and path.name.startswith(prefix)
+                    and path.name.endswith(".json")
+                ),
+                key=lambda path: path.name,
+                reverse=True,
+            )
+        except OSError:
+            candidates = []
+
+    for candidate in candidates:
+        try:
+            artifact = load_embeddings_json(candidate)
+        except EmbeddingArtifactError:
+            if explicit_path is not None:
+                raise
+            logger.warning(
+                "Snapshot local inválido ignorado na busca automática: %s",
+                candidate.name,
+            )
+            continue
+        if _snapshot_matches_automatic_input(artifact, preview, model):
+            return artifact, candidate
+        if explicit_path is not None:
+            raise EmbeddingArtifactError(
+                "O snapshot indicado não corresponde ao PDF, modelo, "
+                "chunks e metadados atuais."
+            )
+    return None
+
+
 def run_automatic_ingestion(
     provider_factory: Callable[[], Embeddings] | None = None,
+    *,
+    snapshot_path: Path | None = None,
 ) -> AutomaticIngestionResult:
     """Executa ingestão completa após seleção explícita do modo automático."""
     if __package__:
@@ -1570,22 +1643,33 @@ def run_automatic_ingestion(
 
     # Verifica o destino antes de consumir cota do provedor.
     preflight_postgres_collection(database_url, collection_name)
-    token_budget = get_google_embedding_tpm_limit()
-    vectors = embed_approved_chunks(
+    model = os.environ["GOOGLE_EMBEDDING_MODEL"].strip()
+    reusable_snapshot = _find_reusable_embeddings_snapshot(
         preview,
-        provider_factory or _create_gemini_embeddings,
-        approval_target="Google Gemini",
-        token_budget_per_minute=token_budget,
-        token_estimator=estimate_gemini_embedding_tokens,
-        require_approval=False,
+        model=model,
+        explicit_path=snapshot_path,
     )
-    artifact_path = export_embeddings_json(
-        preview,
-        vectors,
-        model=os.environ["GOOGLE_EMBEDDING_MODEL"].strip(),
-        token_budget_per_minute=token_budget,
-    )
-    artifact = load_embeddings_json(artifact_path)
+    if reusable_snapshot is None:
+        token_budget = get_google_embedding_tpm_limit()
+        vectors = embed_approved_chunks(
+            preview,
+            provider_factory or _create_gemini_embeddings,
+            approval_target="Google Gemini",
+            token_budget_per_minute=token_budget,
+            token_estimator=estimate_gemini_embedding_tokens,
+            require_approval=False,
+        )
+        artifact_path = export_embeddings_json(
+            preview,
+            vectors,
+            model=model,
+            token_budget_per_minute=token_budget,
+        )
+        artifact = load_embeddings_json(artifact_path)
+        snapshot_reused = False
+    else:
+        artifact, artifact_path = reusable_snapshot
+        snapshot_reused = True
     persistence = persist_snapshot_to_postgres(
         artifact,
         database_url=database_url,
@@ -1594,6 +1678,7 @@ def run_automatic_ingestion(
     return AutomaticIngestionResult(
         preview=preview,
         artifact_path=artifact_path,
+        snapshot_reused=snapshot_reused,
         persistence=persistence,
     )
 
@@ -1628,8 +1713,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--automatic",
         action="store_true",
         help=(
-            "executa ingestão completa sem prompts: gera snapshot e "
-            "substitui a collection configurada"
+            "executa ingestão completa sem prompts; reutiliza snapshot "
+            "compatível quando disponível"
+        ),
+    )
+    parser.add_argument(
+        "--snapshot",
+        type=Path,
+        metavar="JSON",
+        help=(
+            "reutiliza explicitamente este snapshot com --automatic; "
+            "sem esta opção, busca o mais recente compatível"
         ),
     )
     mode.add_argument(
@@ -1642,9 +1736,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     arguments = parser.parse_args(argv)
+    if arguments.snapshot is not None and not arguments.automatic:
+        parser.error("--snapshot só pode ser usado junto com --automatic.")
     if arguments.automatic:
         try:
-            result = run_automatic_ingestion()
+            result = run_automatic_ingestion(snapshot_path=arguments.snapshot)
         except (
             IngestionPreconditionError,
             PDFLoadError,
@@ -1659,7 +1755,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise SystemExit(1) from None
         print(
             f"Ingestão automática concluída: {len(result.preview.chunks)} chunks, "
-            f"snapshot {result.artifact_path} e "
+            f"snapshot {'reutilizado' if result.snapshot_reused else 'gerado'} "
+            f"em {result.artifact_path} e "
             f"{result.persistence.collection_embedding_count} embeddings "
             f"confirmados na collection configurada em {result.persistence.database}."
         )
