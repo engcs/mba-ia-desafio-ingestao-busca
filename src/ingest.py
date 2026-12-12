@@ -1,11 +1,15 @@
 import argparse
+import json
+import math
 import os
 import re
 import sys
+import tempfile
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -59,6 +63,10 @@ class MarkdownExportError(ValueError):
 
 class SupervisedIngestionError(ValueError):
     """Ingestão supervisionada interrompida ou resultado inválido."""
+
+
+class EmbeddingArtifactError(ValueError):
+    """Falha ao validar ou gravar o artefato local de embeddings."""
 
 
 @dataclass(frozen=True)
@@ -600,6 +608,133 @@ def export_chunks_markdown(
     )
 
 
+def export_embeddings_json(
+    preview: PDFChunkPreviewResult,
+    vectors: Sequence[Sequence[float]],
+    *,
+    model: str,
+    token_budget_per_minute: int,
+) -> Path:
+    """Grava chunks e embeddings validados em um JSON novo, sem sobrescrever."""
+    if __package__:
+        from .embeddings import DOCUMENT_TASK_TYPE, OUTPUT_DIMENSIONALITY
+    else:
+        from embeddings import DOCUMENT_TASK_TYPE, OUTPUT_DIMENSIONALITY
+
+    if len(vectors) != len(preview.chunks):
+        raise EmbeddingArtifactError(
+            "A quantidade de embeddings não corresponde à quantidade de chunks."
+        )
+
+    validated_vectors: list[list[float]] = []
+    for index, vector in enumerate(vectors):
+        try:
+            values = [float(value) for value in vector]
+        except (TypeError, ValueError, OverflowError):
+            raise EmbeddingArtifactError(
+                f"O embedding {index} contém valores não numéricos."
+            ) from None
+        if len(values) != OUTPUT_DIMENSIONALITY:
+            raise EmbeddingArtifactError(
+                f"O embedding {index} tem {len(values)} dimensões; "
+                f"esperadas {OUTPUT_DIMENSIONALITY}."
+            )
+        if not all(math.isfinite(value) for value in values):
+            raise EmbeddingArtifactError(
+                f"O embedding {index} contém valor não finito."
+            )
+        if not math.isclose(
+            math.hypot(*values),
+            1.0,
+            rel_tol=0.0,
+            abs_tol=1e-12,
+        ):
+            raise EmbeddingArtifactError(
+                f"O embedding {index} não está normalizado em L2."
+            )
+        validated_vectors.append(values)
+
+    generated_at = datetime.now(timezone.utc)
+    timestamp = generated_at.strftime("%Y%m%dT%H%M%S.%fZ")
+    artifact_path = (
+        MARKDOWN_OUTPUT_DIR
+        / f"{preview.inspection.pdf_path.stem}.embeddings.{timestamp}.json"
+    )
+    payload = {
+        "schema_version": 1,
+        "generated_at_utc": generated_at.isoformat(
+            timespec="microseconds"
+        ).replace("+00:00", "Z"),
+        "source_pdf": preview.inspection.pdf_path.name,
+        "embedding": {
+            "model": model,
+            "dimension": OUTPUT_DIMENSIONALITY,
+            "task_type": DOCUMENT_TASK_TYPE,
+            "normalization": "L2",
+        },
+        "token_budget_per_minute": token_budget_per_minute,
+        "chunking": {
+            "chunk_size": CHUNK_SIZE,
+            "chunk_overlap": CHUNK_OVERLAP,
+        },
+        "chunk_count": len(preview.chunks),
+        "chunks": [
+            {
+                "text": chunk.document.page_content,
+                "metadata": dict(chunk.document.metadata),
+                "embedding": vector,
+            }
+            for chunk, vector in zip(
+                preview.chunks,
+                validated_vectors,
+                strict=True,
+            )
+        ],
+    }
+
+    temporary_path: Path | None = None
+    try:
+        MARKDOWN_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        if artifact_path.exists():
+            raise EmbeddingArtifactError(
+                "O artefato de embeddings com este timestamp já existe; "
+                "nenhum arquivo foi sobrescrito."
+            )
+        serialized = json.dumps(
+            payload,
+            ensure_ascii=False,
+            allow_nan=False,
+            indent=2,
+        ) + "\n"
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=MARKDOWN_OUTPUT_DIR,
+            prefix=f".{artifact_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            temporary_file.write(serialized)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        temporary_path.rename(artifact_path)
+    except EmbeddingArtifactError:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        raise
+    except Exception as error:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        raise EmbeddingArtifactError(
+            "Falha ao gravar o artefato de embeddings "
+            f"({type(error).__name__})."
+        ) from None
+
+    return artifact_path
+
+
 def preview_pdf_chunks() -> PDFChunkPreviewResult:
     """Gera e valida chunks localmente, sem embeddings ou persistência."""
     inspection = inspect_pdf()
@@ -779,10 +914,11 @@ def embed_approved_chunks(
     approval_target: str = "provedor",
     token_budget_per_minute: int | None = None,
     token_estimator: Callable[[str], int] | None = None,
+    wait_for_tpm_window: bool = True,
     clock: Callable[[], float] | None = None,
     sleeper: Callable[[float], None] | None = None,
 ) -> list[list[float]]:
-    """Gera vetores em memória após aprovação, usando os chunks da prévia."""
+    """Gera vetores após aprovação; permite pular espera em testes simulados."""
     texts = [span.document.page_content for span in preview.chunks]
     batches: list[tuple[list[str], int]] | None = None
     if token_budget_per_minute is not None:
@@ -824,7 +960,7 @@ def embed_approved_chunks(
             clock=clock,
             sleeper=sleeper,
         )
-        if token_budget_per_minute is not None
+        if token_budget_per_minute is not None and wait_for_tpm_window
         else None
     )
     try:
@@ -1024,15 +1160,24 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
             try:
                 vectors = run_supervised_ingestion(result)
-            except SupervisedIngestionError as error:
+                artifact_path = export_embeddings_json(
+                    result,
+                    vectors,
+                    model=os.environ["GOOGLE_EMBEDDING_MODEL"].strip(),
+                    token_budget_per_minute=get_google_embedding_tpm_limit(),
+                )
+            except (SupervisedIngestionError, EmbeddingArtifactError) as error:
                 print(
                     f"Ingestão supervisionada interrompida: {error}",
                     file=sys.stderr,
                 )
                 raise SystemExit(1) from None
             print(
+                f"Artefato JSON de embeddings: {artifact_path}"
+            )
+            print(
                 f"Ingestão supervisionada concluída: {len(vectors)} embeddings "
-                "em memória; nenhum dado foi persistido."
+                "salvos no artefato; nenhum dado foi persistido no PostgreSQL."
             )
         else:
             print(

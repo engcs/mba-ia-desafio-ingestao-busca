@@ -1,9 +1,11 @@
-from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
+from io import StringIO
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from langchain_core.documents import Document
@@ -16,6 +18,7 @@ from src.embeddings import (
 )
 from src.ingest import (
     DEFAULT_GOOGLE_EMBEDDING_TPM_LIMIT,
+    EmbeddingArtifactError,
     IngestionPreconditionError,
     MarkdownExportError,
     PDFChunkingError,
@@ -33,6 +36,7 @@ from src.ingest import (
     chunk_pdf_pages,
     chunk_pdf_pages_with_spans,
     embed_approved_chunks,
+    export_embeddings_json,
     export_chunks_markdown,
     export_pages_markdown,
     get_google_embedding_tpm_limit,
@@ -1015,7 +1019,10 @@ class SupervisedSimulationTests(unittest.TestCase):
             output = StringIO()
             stderr = StringIO()
             provider = MagicMock()
-            provider.embed_documents.return_value = [[0.1], [0.2]]
+            provider.embed_documents.return_value = [
+                [1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 1),
+                [0.0, 1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 2),
+            ]
             environment = {
                 "PDF_PATH": "sample.pdf",
                 "GOOGLE_API_KEY": "unit-test-api-key",
@@ -1034,6 +1041,7 @@ class SupervisedSimulationTests(unittest.TestCase):
                 patch.dict(os.environ, environment, clear=True),
                 patch("src.ingest.validate_supervised_preconditions") as preconditions,
                 patch("src.ingest.preview_pdf_chunks", return_value=preview),
+                patch("src.ingest.MARKDOWN_OUTPUT_DIR", Path(directory)),
                 patch("src.ingest._create_gemini_embeddings", return_value=provider)
                 as factory,
                 patch("sys.stdin.isatty", return_value=True),
@@ -1043,13 +1051,26 @@ class SupervisedSimulationTests(unittest.TestCase):
             ):
                 main(["--supervised"])
 
+            artifact_files = list(
+                Path(directory).glob("sample.embeddings.*.json")
+            )
+            self.assertEqual(len(artifact_files), 1)
+            payload = json.loads(
+                artifact_files[0].read_text(encoding="utf-8")
+            )
+            self.assertEqual(payload["chunk_count"], 2)
+
         preconditions.assert_called_once_with()
         factory.assert_called_once_with()
         provider.embed_documents.assert_called_once_with(
             ["Primeiro texto.", "Segundo texto."]
         )
-        self.assertIn("2 embeddings em memória", output.getvalue())
-        self.assertIn("nenhum dado foi persistido", output.getvalue())
+        self.assertIn("Artefato JSON de embeddings:", output.getvalue())
+        self.assertIn(
+            "2 embeddings salvos no artefato",
+            output.getvalue(),
+        )
+        self.assertIn("nenhum dado foi persistido no PostgreSQL", output.getvalue())
         self.assertEqual(stderr.getvalue(), "")
 
     def test_real_supervised_refusal_never_creates_provider(self) -> None:
@@ -1097,6 +1118,184 @@ class SupervisedSimulationTests(unittest.TestCase):
         )
         preview.assert_not_called()
         factory.assert_not_called()
+
+
+class EmbeddingArtifactExportTests(unittest.TestCase):
+    setUp = SupervisedSimulationTests.setUp
+    preview = SupervisedSimulationTests.preview
+
+    @staticmethod
+    def unit_vectors() -> list[list[float]]:
+        return [
+            [1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 1),
+            [0.0, 1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 2),
+        ]
+
+    def test_exports_timestamped_json_with_chunks_metadata_and_vectors(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            generated_at = datetime(
+                2026,
+                12,
+                12,
+                12,
+                0,
+                0,
+                123456,
+                tzinfo=timezone.utc,
+            )
+            with (
+                patch("src.ingest.MARKDOWN_OUTPUT_DIR", Path(directory)),
+                patch("src.ingest.datetime") as datetime_mock,
+            ):
+                datetime_mock.now.return_value = generated_at
+                artifact_path = export_embeddings_json(
+                    preview,
+                    self.unit_vectors(),
+                    model="gemini-test-model",
+                    token_budget_per_minute=25_000,
+                )
+
+            self.assertEqual(
+                artifact_path.name,
+                "sample.embeddings.20261212T120000.123456Z.json",
+            )
+            self.assertTrue(artifact_path.is_file())
+            payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertEqual(payload["generated_at_utc"], "2026-12-12T12:00:00.123456Z")
+        self.assertEqual(payload["source_pdf"], "sample.pdf")
+        self.assertEqual(
+            payload["embedding"],
+            {
+                "model": "gemini-test-model",
+                "dimension": OUTPUT_DIMENSIONALITY,
+                "task_type": DOCUMENT_TASK_TYPE,
+                "normalization": "L2",
+            },
+        )
+        self.assertEqual(payload["token_budget_per_minute"], 25_000)
+        self.assertEqual(payload["chunk_count"], 2)
+        self.assertEqual(
+            [chunk["text"] for chunk in payload["chunks"]],
+            ["Primeiro texto.", "Segundo texto."],
+        )
+        self.assertEqual(
+            payload["chunks"][0]["metadata"],
+            {"source": "sample.pdf", "page": 0, "chunk_index": 0},
+        )
+        self.assertEqual(payload["chunks"][0]["embedding"], self.unit_vectors()[0])
+        self.assertEqual(payload["chunks"][1]["embedding"], self.unit_vectors()[1])
+
+    def test_keeps_existing_timestamped_artifact_without_overwriting(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            fixed_time = datetime(
+                2026,
+                12,
+                12,
+                12,
+                0,
+                0,
+                123456,
+                tzinfo=timezone.utc,
+            )
+            with (
+                patch("src.ingest.MARKDOWN_OUTPUT_DIR", Path(directory)),
+                patch("src.ingest.datetime") as datetime_mock,
+            ):
+                datetime_mock.now.return_value = fixed_time
+                artifact_path = export_embeddings_json(
+                    preview,
+                    self.unit_vectors(),
+                    model="gemini-test-model",
+                    token_budget_per_minute=25_000,
+                )
+                original_content = artifact_path.read_bytes()
+
+                with self.assertRaisesRegex(
+                    EmbeddingArtifactError,
+                    "nenhum arquivo foi sobrescrito",
+                ):
+                    export_embeddings_json(
+                        preview,
+                        self.unit_vectors(),
+                        model="gemini-test-model",
+                        token_budget_per_minute=25_000,
+                    )
+
+            self.assertEqual(artifact_path.read_bytes(), original_content)
+
+    def test_preserves_snapshots_from_separate_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            generated_times = [
+                datetime(
+                    2026,
+                    12,
+                    12,
+                    12,
+                    0,
+                    second,
+                    tzinfo=timezone.utc,
+                )
+                for second in (0, 1)
+            ]
+            with (
+                patch("src.ingest.MARKDOWN_OUTPUT_DIR", Path(directory)),
+                patch("src.ingest.datetime") as datetime_mock,
+            ):
+                datetime_mock.now.side_effect = generated_times
+                first_artifact = export_embeddings_json(
+                    preview,
+                    self.unit_vectors(),
+                    model="gemini-test-model",
+                    token_budget_per_minute=25_000,
+                )
+                first_content = first_artifact.read_bytes()
+                second_artifact = export_embeddings_json(
+                    preview,
+                    self.unit_vectors(),
+                    model="gemini-test-model",
+                    token_budget_per_minute=25_000,
+                )
+
+            self.assertNotEqual(first_artifact, second_artifact)
+            self.assertTrue(first_artifact.is_file())
+            self.assertTrue(second_artifact.is_file())
+            self.assertEqual(first_artifact.read_bytes(), first_content)
+            self.assertEqual(
+                len(list(Path(directory).glob("sample.embeddings.*.json"))),
+                2,
+            )
+
+    def test_rejects_incomplete_or_invalid_vectors_without_writing_json(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            invalid_vectors = (
+                ([self.unit_vectors()[0]], "quantidade"),
+                ([[1.0], self.unit_vectors()[1]], "dimensões"),
+                ([[0.0] * OUTPUT_DIMENSIONALITY, self.unit_vectors()[1]], "L2"),
+            )
+            with patch("src.ingest.MARKDOWN_OUTPUT_DIR", Path(directory)):
+                for vectors, error_text in invalid_vectors:
+                    with self.subTest(error_text=error_text):
+                        with self.assertRaisesRegex(
+                            EmbeddingArtifactError,
+                            error_text,
+                        ):
+                            export_embeddings_json(
+                                preview,
+                                vectors,
+                                model="gemini-test-model",
+                                token_budget_per_minute=25_000,
+                            )
+            self.assertEqual(list(Path(directory).glob("*.json")), [])
 
 
 class SupervisedEmbeddingAdapterTests(unittest.TestCase):
@@ -1217,6 +1416,49 @@ class SupervisedEmbeddingAdapterTests(unittest.TestCase):
         )
         sleeper.assert_not_called()
         self.assertEqual(vectors, [[0.0], [1.0]])
+
+    def test_test_mode_can_bypass_tpm_wait_and_keep_token_groups(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            now = [0.0]
+            calls: list[tuple[float, list[str]]] = []
+            client = MagicMock()
+
+            def embed_documents(texts: list[str]) -> list[list[float]]:
+                calls.append((now[0], list(texts)))
+                return [
+                    [1.0] if text == "Primeiro texto." else [2.0]
+                    for text in texts
+                ]
+
+            client.embed_documents.side_effect = embed_documents
+            sleeper = MagicMock()
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="s"),
+                redirect_stdout(StringIO()),
+            ):
+                vectors = embed_approved_chunks(
+                    preview,
+                    lambda: client,
+                    token_budget_per_minute=25_000,
+                    token_estimator=lambda text: (
+                        15_000 if text == "Primeiro texto." else 12_000
+                    ),
+                    wait_for_tpm_window=False,
+                    clock=lambda: now[0],
+                    sleeper=sleeper,
+                )
+
+        self.assertEqual(
+            calls,
+            [
+                (0.0, ["Primeiro texto."]),
+                (0.0, ["Segundo texto."]),
+            ],
+        )
+        sleeper.assert_not_called()
+        self.assertEqual(vectors, [[1.0], [2.0]])
 
     def test_single_chunk_over_budget_fails_before_approval_or_provider(
         self,
