@@ -143,6 +143,13 @@ class PDFIngestionResult:
     markdown_path: Path
 
 
+@dataclass(frozen=True)
+class AutomaticIngestionResult:
+    preview: PDFChunkPreviewResult
+    artifact_path: Path
+    persistence: PostgresPreflightResult
+
+
 def _log_postgres_failure(
     operation: str,
     error: Exception,
@@ -1419,6 +1426,7 @@ def embed_approved_chunks(
     approval_target: str = "provedor",
     token_budget_per_minute: int | None = None,
     token_estimator: Callable[[str], int] | None = None,
+    require_approval: bool = True,
     wait_for_tpm_window: bool = True,
     clock: Callable[[], float] | None = None,
     sleeper: Callable[[float], None] | None = None,
@@ -1455,9 +1463,8 @@ def embed_approved_chunks(
         approval_prompt += (
             f" com teto de {token_budget_per_minute} tokens estimados/60s"
         )
-    _approve_supervised_chunks(
-        f"{approval_prompt}? [S/N]: "
-    )
+    if require_approval:
+        _approve_supervised_chunks(f"{approval_prompt}? [S/N]: ")
 
     token_budget = (
         _RollingTokenBudget(
@@ -1547,6 +1554,50 @@ def run_supervised_ingestion(
     )
 
 
+def run_automatic_ingestion(
+    provider_factory: Callable[[], Embeddings] | None = None,
+) -> AutomaticIngestionResult:
+    """Executa ingestão completa após seleção explícita do modo automático."""
+    if __package__:
+        from .embeddings import estimate_gemini_embedding_tokens
+    else:
+        from embeddings import estimate_gemini_embedding_tokens
+
+    validate_ingest_preconditions()
+    preview = preview_pdf_chunks()
+    database_url = os.environ["DATABASE_URL"].strip()
+    collection_name = os.environ["PG_VECTOR_COLLECTION_NAME"].strip()
+
+    # Verifica o destino antes de consumir cota do provedor.
+    preflight_postgres_collection(database_url, collection_name)
+    token_budget = get_google_embedding_tpm_limit()
+    vectors = embed_approved_chunks(
+        preview,
+        provider_factory or _create_gemini_embeddings,
+        approval_target="Google Gemini",
+        token_budget_per_minute=token_budget,
+        token_estimator=estimate_gemini_embedding_tokens,
+        require_approval=False,
+    )
+    artifact_path = export_embeddings_json(
+        preview,
+        vectors,
+        model=os.environ["GOOGLE_EMBEDDING_MODEL"].strip(),
+        token_budget_per_minute=token_budget,
+    )
+    artifact = load_embeddings_json(artifact_path)
+    persistence = persist_snapshot_to_postgres(
+        artifact,
+        database_url=database_url,
+        collection_name=collection_name,
+    )
+    return AutomaticIngestionResult(
+        preview=preview,
+        artifact_path=artifact_path,
+        persistence=persistence,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Inspeciona, valida ou ingere chunks de um PDF."
@@ -1574,6 +1625,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     mode.add_argument(
+        "--automatic",
+        action="store_true",
+        help=(
+            "executa ingestão completa sem prompts: gera snapshot e "
+            "substitui a collection configurada"
+        ),
+    )
+    mode.add_argument(
         "--persist-snapshot",
         type=Path,
         metavar="JSON",
@@ -1583,6 +1642,28 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     arguments = parser.parse_args(argv)
+    if arguments.automatic:
+        try:
+            result = run_automatic_ingestion()
+        except (
+            IngestionPreconditionError,
+            PDFLoadError,
+            MarkdownExportError,
+            PDFChunkingError,
+            PDFChunkValidationError,
+            SupervisedIngestionError,
+            EmbeddingArtifactError,
+            PostgresIngestionError,
+        ) as error:
+            print(f"Ingestão automática interrompida: {error}", file=sys.stderr)
+            raise SystemExit(1) from None
+        print(
+            f"Ingestão automática concluída: {len(result.preview.chunks)} chunks, "
+            f"snapshot {result.artifact_path} e "
+            f"{result.persistence.collection_embedding_count} embeddings "
+            f"confirmados na collection configurada em {result.persistence.database}."
+        )
+        return
     if arguments.persist_snapshot is not None:
         try:
             result = run_snapshot_persistence(arguments.persist_snapshot)

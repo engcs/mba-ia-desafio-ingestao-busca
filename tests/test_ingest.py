@@ -17,6 +17,7 @@ from src.embeddings import (
     GeminiEmbeddings,
 )
 from src.ingest import (
+    AutomaticIngestionResult,
     DEFAULT_GOOGLE_EMBEDDING_TPM_LIMIT,
     EmbeddingArtifact,
     EmbeddingArtifactError,
@@ -52,6 +53,7 @@ from src.ingest import (
     preflight_postgres_collection,
     persist_snapshot_to_postgres,
     run_snapshot_persistence,
+    run_automatic_ingestion,
     render_chunks_markdown,
     render_pages_markdown,
     run_supervised_simulation,
@@ -1699,6 +1701,149 @@ class PostgresSnapshotIngestionTests(unittest.TestCase):
         self.assertIn("9 embeddings atuais serão removidos", stdout.getvalue())
         self.assertIn("Nenhuma outra collection ou volume", stdout.getvalue())
         self.assertIn("Resposta inválida", stdout.getvalue())
+
+
+class AutomaticIngestionTests(unittest.TestCase):
+    def test_automatic_embedding_call_does_not_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = SupervisedSimulationTests()
+            fixture.setUp()
+            preview = fixture.preview(directory)
+            provider = MagicMock()
+            provider.embed_documents.return_value = [
+                [1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 1),
+                [1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 1),
+            ]
+            with patch("src.ingest._approve_supervised_chunks") as approve:
+                vectors = embed_approved_chunks(
+                    preview,
+                    lambda: provider,
+                    require_approval=False,
+                )
+
+        approve.assert_not_called()
+        provider.embed_documents.assert_called_once_with(
+            ["Primeiro texto.", "Segundo texto."]
+        )
+        self.assertEqual(len(vectors), 2)
+
+    def test_automatic_flow_preflights_before_embeddings_and_persists_snapshot(
+        self,
+    ) -> None:
+        preview = MagicMock()
+        preview.chunks = [MagicMock(), MagicMock()]
+        artifact = PostgresSnapshotIngestionTests.artifact()
+        persistence = PostgresPreflightResult(
+            database="rag",
+            user="postgres",
+            cluster_identifier="cluster-id",
+            pgvector_version="0.8.7",
+            collection_exists=True,
+            collection_embedding_count=2,
+        )
+        provider_factory = MagicMock()
+        events: list[str] = []
+        environment = {
+            "PDF_PATH": "sample.pdf",
+            "GOOGLE_API_KEY": "test-key",
+            "GOOGLE_EMBEDDING_MODEL": "gemini-test-model",
+            "GOOGLE_EMBEDDING_TPM_LIMIT": "25000",
+            "DATABASE_URL": "postgresql+psycopg://safe-test-url",
+            "PG_VECTOR_COLLECTION_NAME": "project_collection",
+        }
+
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch("src.ingest.load_dotenv"),
+            patch(
+                "src.ingest.validate_ingest_preconditions",
+                side_effect=lambda: events.append("configuration"),
+            ),
+            patch(
+                "src.ingest.preview_pdf_chunks",
+                side_effect=lambda: (events.append("reports_and_chunks") or preview),
+            ),
+            patch(
+                "src.ingest.preflight_postgres_collection",
+                side_effect=lambda *_: (events.append("preflight") or persistence),
+            ),
+            patch(
+                "src.ingest.embed_approved_chunks",
+                side_effect=lambda *_args, **kwargs: (
+                    events.append("embeddings")
+                    or self.assertFalse(kwargs["require_approval"])
+                    or artifact.vectors
+                ),
+            ) as embed,
+            patch(
+                "src.ingest.export_embeddings_json",
+                side_effect=lambda *_args, **_kwargs: (
+                    events.append("snapshot") or Path("snapshot.json")
+                ),
+            ),
+            patch(
+                "src.ingest.load_embeddings_json",
+                side_effect=lambda _path: (events.append("snapshot_validation") or artifact),
+            ),
+            patch(
+                "src.ingest.persist_snapshot_to_postgres",
+                side_effect=lambda *_args, **_kwargs: (
+                    events.append("persistence") or persistence
+                ),
+            ) as persist,
+        ):
+            result = run_automatic_ingestion(provider_factory)
+
+        self.assertIsInstance(result, AutomaticIngestionResult)
+        self.assertIs(result.preview, preview)
+        self.assertEqual(result.artifact_path, Path("snapshot.json"))
+        self.assertIs(result.persistence, persistence)
+        self.assertEqual(
+            events,
+            [
+                "configuration",
+                "reports_and_chunks",
+                "preflight",
+                "embeddings",
+                "snapshot",
+                "snapshot_validation",
+                "persistence",
+            ],
+        )
+        self.assertIs(embed.call_args.args[1], provider_factory)
+        persist.assert_called_once_with(
+            artifact,
+            database_url="postgresql+psycopg://safe-test-url",
+            collection_name="project_collection",
+        )
+
+    def test_automatic_flow_stops_before_embeddings_when_preflight_fails(
+        self,
+    ) -> None:
+        environment = {
+            "PDF_PATH": "sample.pdf",
+            "GOOGLE_API_KEY": "test-key",
+            "GOOGLE_EMBEDDING_MODEL": "gemini-test-model",
+            "DATABASE_URL": "postgresql+psycopg://safe-test-url",
+            "PG_VECTOR_COLLECTION_NAME": "project_collection",
+        }
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch("src.ingest.load_dotenv"),
+            patch("src.ingest.validate_ingest_preconditions"),
+            patch("src.ingest.preview_pdf_chunks", return_value=MagicMock()),
+            patch(
+                "src.ingest.preflight_postgres_collection",
+                side_effect=PostgresIngestionError("Destino inválido."),
+            ),
+            patch("src.ingest.embed_approved_chunks") as embed,
+            patch("src.ingest.persist_snapshot_to_postgres") as persist,
+            self.assertRaisesRegex(PostgresIngestionError, "Destino inválido"),
+        ):
+            run_automatic_ingestion(MagicMock())
+
+        embed.assert_not_called()
+        persist.assert_not_called()
 
 
 class SupervisedEmbeddingAdapterTests(unittest.TestCase):
