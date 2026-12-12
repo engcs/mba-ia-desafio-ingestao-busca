@@ -70,7 +70,7 @@ A collection deve conter vetores de um único modelo e espaço semântico. Se tr
 
 ### Adaptador de embeddings
 
-`src/embeddings.py` implementa a interface `Embeddings` do LangChain por composição com `GoogleGenerativeAIEmbeddings`. O adaptador lê `GOOGLE_EMBEDDING_MODEL`, solicita 1.536 dimensões e usa `RETRIEVAL_DOCUMENT` para textos e `RETRIEVAL_QUERY` para consultas. Ele valida as saídas e aplica normalização L2 local. No modo supervisionado, `src/ingest.py` limita o envio pela estimativa de tokens em uma janela móvel, configurável por `GOOGLE_EMBEDDING_TPM_LIMIT` (padrão: 25.000 por minuto); a estimativa não é uma contagem exata do Google. O contrato e os limites estão nos [contratos de dados e operação](docs/contratos/README.md).
+`src/embeddings.py` implementa a interface `Embeddings` do LangChain por composição com `GoogleGenerativeAIEmbeddings`. O adaptador lê `GOOGLE_EMBEDDING_MODEL`, solicita 1.536 dimensões e usa `RETRIEVAL_DOCUMENT` para textos e `RETRIEVAL_QUERY` para consultas. Ele valida as saídas e aplica normalização L2 local. No modo supervisionado, `src/ingest.py` limita o envio pela estimativa de tokens em uma janela móvel, configurável por `GOOGLE_EMBEDDING_TPM_LIMIT` (padrão: 25.000 por minuto); a estimativa não é uma contagem exata do Google. Após validar todos os vetores, o modo grava chunks, metadados e embeddings em JSON com timestamp UTC em `ingest/`; cada execução cria um snapshot distinto, preservado para estudo e versionamento. O contrato e os limites estão nos [contratos de dados e operação](docs/contratos/README.md).
 
 **Validação em 2026-12-02:** 17 testes unitários aprovados e integração real com quatro textos sintéticos e uma consulta aprovada quanto à integridade vetorial e ao ranking semântico preliminar. D1 e D4 ficaram acima de D2 e D3. Essa verificação não usou PDF, PostgreSQL ou chat e não significa que o fluxo RAG esteja funcional. Consulte o [relatório de validação](docs/validacoes/embeddings-gemini-2026-12-02.md) para as métricas e os resultados completos.
 
@@ -195,7 +195,7 @@ Crie o arquivo local a partir do template:
 Copy-Item .env.example .env
 ```
 
-O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser definido no ambiente ou no `.env`; não chamam Gemini nem acessam PostgreSQL. O modo `--supervised` também exige `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, mas não exige configuração do banco: só envia os chunks ao Gemini depois da aprovação e mantém os vetores em memória. `GOOGLE_EMBEDDING_TPM_LIMIT` configura o teto local de tokens estimados por minuto e assume 25.000 quando omitido. A URL do banco e o nome da collection serão necessários para a futura etapa de persistência. `GOOGLE_LLM_MODEL` será necessário para o chat. Não versione o `.env` nem compartilhe chaves de API. O `.gitignore` já exclui esse arquivo.
+O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser definido no ambiente ou no `.env`; não chamam Gemini nem acessam PostgreSQL. O modo `--supervised` também exige `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, mas não exige configuração do banco: após a aprovação, envia os chunks ao Gemini e grava os vetores validados num JSON timestampado em `ingest/`. O arquivo inclui texto, metadados e embeddings e não é removido por execuções posteriores; pode ser usado para estudo e para uma futura carga sem repetir a chamada ao Gemini. `GOOGLE_EMBEDDING_TPM_LIMIT` configura o teto local de tokens estimados por minuto e assume 25.000 quando omitido. A URL do banco e o nome da collection serão necessários para a futura etapa de persistência. `GOOGLE_LLM_MODEL` será necessário para o chat. Não versione o `.env` nem compartilhe chaves de API. O `.gitignore` já exclui esse arquivo.
 
 `GOOGLE_EMBEDDING_MODEL` já é carregada pelo adaptador compartilhado. `GOOGLE_EMBEDDING_TPM_LIMIT` é opcional e deve ser configurada abaixo da cota TPM disponível no projeto. A configuração `GOOGLE_LLM_MODEL` ainda deverá ser carregada e usada quando o chat for implementado.
 
@@ -237,11 +237,11 @@ O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser d
    uv run --locked python src/ingest.py --supervised
    ```
 
-   O comando valida o PDF e as configurações do Gemini, gera a prévia, mostra a estimativa local de tokens e o orçamento por minuto e exige revisão humana em terminal interativo. A confirmação mostra que **todos os chunks validados** serão enviados ao Google Gemini, respeitando o orçamento configurado e aguardando quando necessário. `N`/`n`, cancelamento, execução não interativa ou falha de validação impedem a chamada. Os vetores retornados são validados pelo adaptador e permanecem apenas em memória; não há conexão nem escrita no PostgreSQL. Com pip e o ambiente ativado, use `python src/ingest.py --supervised`.
+   O comando valida o PDF e as configurações do Gemini, gera a prévia, mostra a estimativa local de tokens e o orçamento por minuto e exige revisão humana em terminal interativo. A confirmação mostra que **todos os chunks validados** serão enviados ao Google Gemini, respeitando o orçamento configurado e aguardando quando necessário. `N`/`n`, cancelamento, execução não interativa ou falha de validação impedem a chamada. Depois de validar todos os vetores, grava um JSON UTF-8 nomeado `<pdf>.embeddings.<timestamp-UTC>.json` em `ingest/`, sem sobrescrever nem apagar snapshots anteriores. O arquivo contém texto, metadados, vetores, modelo, dimensão e tipo de tarefa; ele não é uma gravação no PostgreSQL. Com pip e o ambiente ativado, use `python src/ingest.py --supervised`.
 
-   A estimativa local reproduz a heurística de batching do SDK, não a contagem exata do Google. O limite de 1.000 caracteres por chunk também não garante, por si só, o limite individual de 2.048 tokens do modelo; se o Gemini rejeitar um texto, a execução termina sem persistir dados. A persistência é uma etapa posterior e separada.
+   A gravação só ocorre depois que todos os embeddings foram gerados e validados; uma falha do provedor antes da conclusão não produz um snapshot parcial. A estimativa local reproduz a heurística de batching do SDK, não a contagem exata do Google. O limite de 1.000 caracteres por chunk também não garante, por si só, o limite individual de 2.048 tokens do modelo. A carga no PostgreSQL é uma etapa posterior e separada.
 
-   Os testes automatizados exercitam a aprovação com provedor e cliente Google simulados. Verificam ordem dos textos, parâmetros, vetores normalizados e bloqueio antes da aprovação, sem chamadas externas nem acesso ao banco.
+   Os testes automatizados exercitam a aprovação com provedor e cliente Google simulados. Verificam ordem dos textos, parâmetros, vetores normalizados, preservação dos snapshots, validação do JSON e bloqueio antes da aprovação, sem chamadas externas nem acesso ao banco. Para cenários simulados que não testam a espera, `embed_approved_chunks()` aceita `wait_for_tpm_window=False`; o CLI real não expõe esse bypass. O teste que verifica a janela usa relógio e espera simulados, sem aguardar 61 segundos reais.
 
 4. O PostgreSQL com pgVector e o serviço `bootstrap_vector_ext` estão configurados para as etapas futuras de persistência. Quando a integração for implementada, confirme a extensão com:
 
@@ -252,15 +252,15 @@ O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser d
 
    O resultado esperado é `t`. Se retornar `f`, consulte `docker compose logs bootstrap_vector_ext` e resolva a instalação.
 
-> **Validação automatizada da inspeção e ingestão:** 57 testes de ingestão passaram, e a suíte completa passou com 74 testes. Para executá-los sem chamadas externas:
+> **Validação automatizada da inspeção e ingestão:** 69 testes de ingestão passaram, e a suíte completa passou com 87 testes. Para executá-los sem chamadas externas:
 >
 > ```console
 > uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
 > ```
 >
-> Esses testes simulam `load_dotenv` e `PyPDFLoader`, usam arquivos temporários e exercitam o splitter com textos sintéticos; não leem o `.env` local nem o PDF do projeto. Uma validação local separada, com a geração dos relatórios direcionada a um diretório temporário, confirmou no PDF real 34 páginas com texto e 67 chunks de 429–999 caracteres; os offsets corresponderam às páginas e todo o conteúdo não branco foi coberto. Não houve chamada a Gemini nem acesso ao PostgreSQL.
+> Esses testes simulam `load_dotenv`, `PyPDFLoader` e o provedor de embeddings, usam arquivos temporários e exercitam o splitter com textos sintéticos; não leem o `.env` local nem o PDF do projeto. A validação do snapshot JSON cobre timestamp, conteúdo, metadados, vetores, recusa de dados inválidos e não sobrescrita, sem rede ou acesso ao banco. Uma validação local separada confirmou no PDF real 34 páginas com texto e 67 chunks de 429–999 caracteres; os offsets corresponderam às páginas e todo o conteúdo não branco foi coberto. Uma execução supervisionada real posterior gerou 67 embeddings e o snapshot `ingest/document.embeddings.20261212T212751.922329Z.json`; os vetores têm 1.536 dimensões e norma L2 unitária. Não houve acesso ao PostgreSQL.
 >
-> **Estado da implementação:** inspeção, `--preview-chunks`, simulação `--simulate-supervised` e geração supervisionada de embeddings em memória via `--supervised` estão implementados. O relatório dos chunks é um artefato de revisão, não uma entrada do pipeline. A persistência no PostgreSQL, o modo automático, busca, chat e validação ponta a ponta permanecem pendentes.
+> **Estado da implementação:** inspeção, `--preview-chunks`, simulação `--simulate-supervised` e geração supervisionada de embeddings com snapshots JSON timestampados via `--supervised` estão implementados. O relatório dos chunks é um artefato de revisão; o JSON preserva os dados gerados para estudo e futura carga. A persistência no PostgreSQL, o modo automático, busca, chat e validação ponta a ponta permanecem pendentes.
 
 ## Decisões arquiteturais
 
