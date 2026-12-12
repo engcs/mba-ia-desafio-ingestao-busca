@@ -195,7 +195,7 @@ Crie o arquivo local a partir do template:
 Copy-Item .env.example .env
 ```
 
-O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser definido no ambiente ou no `.env`; não chamam Gemini nem acessam PostgreSQL. O modo `--supervised` também exige `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, mas não exige configuração do banco: após a aprovação, envia os chunks ao Gemini e grava os vetores validados num JSON timestampado em `ingest/`. O arquivo inclui texto, metadados e embeddings e não é removido por execuções posteriores; pode ser usado para estudo e para uma futura carga sem repetir a chamada ao Gemini. `GOOGLE_EMBEDDING_TPM_LIMIT` configura o teto local de tokens estimados por minuto e assume 25.000 quando omitido. A URL do banco e o nome da collection serão necessários para a futura etapa de persistência. `GOOGLE_LLM_MODEL` será necessário para o chat. Não versione o `.env` nem compartilhe chaves de API. O `.gitignore` já exclui esse arquivo.
+O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser definido no ambiente ou no `.env`; não chamam Gemini nem acessam PostgreSQL. O modo `--supervised` também exige `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, mas não exige configuração do banco: após a aprovação, envia os chunks ao Gemini e grava os vetores validados num JSON timestampado em `ingest/`. O snapshot pode ser persistido depois com `--persist-snapshot`, sem repetir a chamada ao Gemini. `GOOGLE_EMBEDDING_TPM_LIMIT` configura o teto local de tokens estimados por minuto e assume 25.000 quando omitido. Para o PostgreSQL local do Compose, a URL usa `127.0.0.1:5434`; ajuste a senha somente no `.env` local e configure `PG_VECTOR_COLLECTION_NAME` com a collection dedicada do projeto. `GOOGLE_LLM_MODEL` será necessário para o chat. Não versione o `.env` nem compartilhe chaves de API. O `.gitignore` já exclui esse arquivo.
 
 `GOOGLE_EMBEDDING_MODEL` já é carregada pelo adaptador compartilhado. `GOOGLE_EMBEDDING_TPM_LIMIT` é opcional e deve ser configurada abaixo da cota TPM disponível no projeto. A configuração `GOOGLE_LLM_MODEL` ainda deverá ser carregada e usada quando o chat for implementado.
 
@@ -239,34 +239,42 @@ O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser d
 
    O comando valida o PDF e as configurações do Gemini, gera a prévia, mostra a estimativa local de tokens e o orçamento por minuto e exige revisão humana em terminal interativo. A confirmação mostra que **todos os chunks validados** serão enviados ao Google Gemini, respeitando o orçamento configurado e aguardando quando necessário. `N`/`n`, cancelamento, execução não interativa ou falha de validação impedem a chamada. Depois de validar todos os vetores, grava um JSON UTF-8 nomeado `<pdf>.embeddings.<timestamp-UTC>.json` em `ingest/`, sem sobrescrever nem apagar snapshots anteriores. O arquivo contém texto, metadados, vetores, modelo, dimensão e tipo de tarefa; ele não é uma gravação no PostgreSQL. Com pip e o ambiente ativado, use `python src/ingest.py --supervised`.
 
-   A gravação só ocorre depois que todos os embeddings foram gerados e validados; uma falha do provedor antes da conclusão não produz um snapshot parcial. A estimativa local reproduz a heurística de batching do SDK, não a contagem exata do Google. O limite de 1.000 caracteres por chunk também não garante, por si só, o limite individual de 2.048 tokens do modelo. A carga no PostgreSQL é uma etapa posterior e separada.
+   A gravação só ocorre depois que todos os embeddings foram gerados e validados; uma falha do provedor antes da conclusão não produz um snapshot parcial. A estimativa local reproduz a heurística de batching do SDK, não a contagem exata do Google. O limite de 1.000 caracteres por chunk também não garante, por si só, o limite individual de 2.048 tokens do modelo.
 
    Os testes automatizados exercitam a aprovação com provedor e cliente Google simulados. Verificam ordem dos textos, parâmetros, vetores normalizados, preservação dos snapshots, validação do JSON e bloqueio antes da aprovação, sem chamadas externas nem acesso ao banco. Para cenários simulados que não testam a espera, `embed_approved_chunks()` aceita `wait_for_tpm_window=False`; o CLI real não expõe esse bypass. O teste que verifica a janela usa relógio e espera simulados, sem aguardar 61 segundos reais.
 
-4. O PostgreSQL com pgVector e o serviço `bootstrap_vector_ext` estão configurados para as etapas futuras de persistência. Quando a integração for implementada, confirme a extensão com:
+4. Inicie o PostgreSQL com pgVector e confirme a extensão:
 
    ```powershell
    docker compose up -d
    docker exec postgres_rag psql -U postgres -d rag -c "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') AS pgvector_instalado;"
    ```
 
-   O resultado esperado é `t`. Se retornar `f`, consulte `docker compose logs bootstrap_vector_ext` e resolva a instalação.
+   O Compose publica o serviço somente em `127.0.0.1:5434` no host; a porta interna do PostgreSQL continua 5432. O resultado esperado para a extensão é `t`. Se retornar `f`, consulte `docker compose logs bootstrap_vector_ext` e resolva a instalação. A aplicação também verifica em modo somente leitura o banco `rag`, a extensão, o schema e a collection configurada antes da carga.
 
-> **Validação automatizada da inspeção e ingestão:** 69 testes de ingestão passaram, e a suíte completa passou com 87 testes. Para executá-los sem chamadas externas:
+5. Para persistir um snapshot existente, informe explicitamente o caminho:
+
+   ```console
+   uv run --locked python src/ingest.py --persist-snapshot ingest/document.embeddings.20261212T212751.922329Z.json
+   ```
+
+   O comando não chama Gemini. Antes de gravar, valida o arquivo e o destino em transação somente de leitura; em terminal interativo, exibe quantos vetores da collection configurada serão removidos e exige confirmação `[S/N]`. A substituição integral segue o ADR-0007 e atinge somente `PG_VECTOR_COLLECTION_NAME`; não apaga o banco, outras collections ou volumes. Depois da carga, compara contagem, textos, metadados, dimensões e vetores persistidos com o snapshot. Falha durante a substituição pode deixar a collection configurada vazia; a operação não é atômica.
+
+> **Validação automatizada da inspeção e ingestão:** 81 testes de ingestão e 99 testes totais passaram. Para executá-los sem chamadas externas:
 >
 > ```console
 > uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
 > ```
 >
-> Esses testes simulam `load_dotenv`, `PyPDFLoader` e o provedor de embeddings, usam arquivos temporários e exercitam o splitter com textos sintéticos; não leem o `.env` local nem o PDF do projeto. A validação do snapshot JSON cobre timestamp, conteúdo, metadados, vetores, recusa de dados inválidos e não sobrescrita, sem rede ou acesso ao banco. Uma validação local separada confirmou no PDF real 34 páginas com texto e 67 chunks de 429–999 caracteres; os offsets corresponderam às páginas e todo o conteúdo não branco foi coberto. Uma execução supervisionada real posterior gerou 67 embeddings e o snapshot `ingest/document.embeddings.20261212T212751.922329Z.json`; os vetores têm 1.536 dimensões e norma L2 unitária. Não houve acesso ao PostgreSQL.
+> Os testes simulam `load_dotenv`, `PyPDFLoader`, o provedor de embeddings e o PostgreSQL; usam arquivos temporários e não leem o `.env` local nem chamam Gemini. Em validação real, o snapshot `ingest/document.embeddings.20261212T212751.922329Z.json` foi carregado duas vezes no banco `rag`: 67 embeddings foram confirmados tanto na carga inicial quanto na reingestão. O schema foi conferido (`vector(1536)` e `jsonb`); não houve chamada Gemini durante a persistência. A verificação de escrita comparou textos, metadados, dimensões e vetores com o snapshot.
 >
-> **Estado da implementação:** inspeção, `--preview-chunks`, simulação `--simulate-supervised` e geração supervisionada de embeddings com snapshots JSON timestampados via `--supervised` estão implementados. O relatório dos chunks é um artefato de revisão; o JSON preserva os dados gerados para estudo e futura carga. A persistência no PostgreSQL, o modo automático, busca, chat e validação ponta a ponta permanecem pendentes.
+> **Estado da implementação:** inspeção, prévia de chunks, simulação, geração supervisionada com snapshot JSON e persistência supervisionada do snapshot via `--persist-snapshot` estão implementadas. Busca, chat, modo automático e validação ponta a ponta permanecem pendentes.
 
 ## Decisões arquiteturais
 
 As decisões arquiteturais relevantes são registradas como ADRs no [índice de decisões](docs/adr/README.md).
 
-Os formatos lógico e operacional estão nos [contratos de dados e operação](docs/contratos/README.md). O [ADR-0008](docs/adr/0008-adaptador-compartilhado-de-embeddings.md) registra a decisão do adaptador compartilhado. Sua dimensão, normalização, tarefas e compatibilidade de interface com as chamadas do PGVector foram validadas; o schema físico do banco, a persistência e o fluxo RAG ponta a ponta permanecem pendentes.
+Os formatos lógico e operacional estão nos [contratos de dados e operação](docs/contratos/README.md). O [ADR-0008](docs/adr/0008-adaptador-compartilhado-de-embeddings.md) registra a decisão do adaptador compartilhado. Dimensão, normalização, tarefas, compatibilidade com PGVector, schema físico, persistência e reingestão foram validados. Busca, chat e o fluxo RAG ponta a ponta permanecem pendentes.
 
 ## Entregável
 

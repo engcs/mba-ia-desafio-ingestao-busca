@@ -2,7 +2,7 @@
 
 ## Estado e escopo
 
-Este documento define o fluxo esperado de ingestão e consulta do MVP. O fluxo completo ainda não está implementado. As pré-condições, o carregamento por página, a exportação Markdown, o chunking bruto, a prévia local, a geração supervisionada com snapshot JSON local e a leitura/validação local desse snapshot estão implementados. A CLI executa o modo de inspeção por padrão; `--preview-chunks` é um comando de diagnóstico separado, não um quarto modo de ingestão. Persistência no PostgreSQL, consulta e chat continuam pendentes.
+Este documento define o fluxo esperado de ingestão e consulta do MVP. O fluxo RAG completo ainda não está implementado. As pré-condições, o carregamento por página, a exportação Markdown, o chunking bruto, a prévia local, a geração supervisionada com snapshot JSON local, a leitura/validação do snapshot e sua persistência supervisionada no PostgreSQL estão implementados. Busca, consulta e chat continuam pendentes.
 
 ## Ingestão
 
@@ -42,7 +42,7 @@ A validação falha antes de qualquer integração externa se houver chunks vazi
 
 O arquivo idêntico é reutilizado; um destino existente com conteúdo divergente causa falha sem sobrescrita. O relatório contém o texto do PDF e repete regiões de overlap; sua revisão é humana e seu versionamento requer avaliar o conteúdo. Essa etapa confirma propriedades estruturais e cobertura, não a qualidade semântica dos limites nem a qualidade de recuperação.
 
-O modo de inspeção padrão imprime as quantidades de páginas e páginas com texto, a lista de páginas vazias em base um e o caminho do Markdown validado, sem imprimir conteúdo. Exige somente `PDF_PATH` e encerra antes do chunking. Em 2026-12-12, passaram 69 testes de ingestão e 87 testes da suíte, cobrindo carregamento simulado, exportação, divisão, offsets, cobertura, metadados, ordem, saída do CLI, simulação, aprovação, limite TPM, snapshot JSON e bypass de espera para provedor simulado. Persistência no PostgreSQL e modo automático ainda não estão implementados.
+O modo de inspeção padrão imprime as quantidades de páginas e páginas com texto, a lista de páginas vazias em base um e o caminho do Markdown validado, sem imprimir conteúdo. Exige somente `PDF_PATH` e encerra antes do chunking. Em 2026-12-12, passaram 81 testes de ingestão e 99 testes da suíte, cobrindo carregamento simulado, exportação, divisão, offsets, cobertura, metadados, ordem, saída do CLI, simulação, aprovação, limite TPM, snapshots, pré-verificação read-only, confirmação da substituição e validação da persistência. Persistência está implementada; busca, chat e modo automático permanecem pendentes.
 
 **Validação local:** a inspeção do PDF real confirmou 34 páginas com texto, nenhuma página vazia. A prévia local validou 67 chunks, de 429 a 999 caracteres, com offsets correspondentes às páginas e cobertura de todo o conteúdo não branco. Os relatórios foram gravados em diretório temporário nesta validação. Não houve chamada a Gemini nem acesso ao PostgreSQL. A revisão humana dos limites foi aprovada pelo responsável.
 
@@ -52,6 +52,10 @@ O modo de inspeção padrão imprime as quantidades de páginas e páginas com t
 
 **Leitura local do snapshot:** `load_embeddings_json(path)` lê somente o arquivo explicitamente indicado, sem procurar automaticamente o mais recente e sem acessar Gemini ou PostgreSQL. Valida schema versão 1, configuração vetorial do modelo, contagem, texto, metadados mínimos (`source`, `page`, `chunk_index`), ordem contínua dos chunks, dimensão, finitude e norma L2 unitária dos vetores. Retorna documentos e vetores em memória na ordem do snapshot; não grava nem altera arquivos. Falhas de leitura ou validação interrompem o fluxo antes de qualquer persistência.
 
+**Persistência supervisionada do snapshot:** `--persist-snapshot <JSON>` valida o snapshot e exige `DATABASE_URL`, `PG_VECTOR_COLLECTION_NAME`, `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`; o modelo configurado deve corresponder ao snapshot. A pré-verificação abre uma transação somente de leitura, exige o banco `rag`, confirma a extensão `vector`, verifica que as duas tabelas PGVector estão ausentes ou presentes juntas e, quando presentes, exige `vector(1536)` e `jsonb`. Ela consulta apenas a collection configurada. Em terminal interativo, o comando informa a quantidade atual e solicita aprovação antes de qualquer escrita. Após a aprovação, usa `PGVector.from_embeddings()` com os vetores existentes no JSON, sem recalcular embeddings, com distância por cosseno e criação da extensão desabilitada. A substituição segue o ADR-0007 e pode deixar a collection vazia se a carga falhar depois da exclusão. Após a gravação, uma leitura somente de leitura compara quantidade, textos, metadados, dimensionalidade e valores dos vetores com o snapshot. Nenhum volume ou collection alheia é alterado.
+
+**Validação real em 2026-12-12:** o schema foi criado no PostgreSQL do projeto e conferido como `vector(1536)`/`jsonb`, com pgvector 0.8.7. O snapshot `document.embeddings.20261212T212751.922329Z.json` foi carregado duas vezes: a primeira carga criou a collection configurada com 67 embeddings; a segunda substituiu essa mesma collection e confirmou novamente os 67 registros. A validação posterior comparou os valores armazenados com o snapshot, aceitando somente a diferença de precisão Float32 (`1e-6`). Não houve chamada ao Gemini. A URL local conectou ao banco e ao cluster previamente autorizados.
+
 Em testes automatizados, `embed_approved_chunks()` recebe uma fábrica simulada; o adaptador real só é instanciado depois da aprovação. Os testes verificam ordem, cardinalidade, dimensão, normalização, divisão pelo orçamento, espera entre janelas, conteúdo e integridade do JSON e preservação de snapshots sem chamadas à API nem acesso ao PostgreSQL. Nos cenários simulados que não verificam a espera, `wait_for_tpm_window=False` mantém a divisão em grupos, mas pula a pausa; a CLI não expõe esse bypass e mantém a espera habilitada. O teste do intervalo usa relógio e sleeper simulados, sem aguardar tempo real. A estimativa reproduz a heurística do SDK para controlar o ritmo; não é a contagem exata do Google e não garante que cada texto fique abaixo do limite individual em tokens do Gemini.
 
 1. Carregar o PDF indicado por `PDF_PATH` com `PyPDFLoader`, no modo por página.
@@ -59,7 +63,7 @@ Em testes automatizados, `embed_approved_chunks()` recebe uma fábrica simulada;
 3. **Implementado:** dividir cada página em chunks de até 1.000 caracteres, com overlap configurado de 150 entre chunks contíguos da mesma página, conforme o requisito do desafio. A contagem é por caracteres, não por tokens; o overlap efetivo pode variar.
 4. **Implementado:** atribuir `chunk_index` em sequência ao longo do PDF e conservar `source` e `page` em cada chunk.
 5. **Implementado até o snapshot local:** gerar embeddings de documento com o adaptador compartilhado de `src/embeddings.py`, que solicita 1.536 dimensões, usa `RETRIEVAL_DOCUMENT`, valida os vetores e os normaliza localmente em L2, conforme o [contrato vetorial](dados.md#contrato-vetorial). Após aprovação e validação de todos os resultados, salvar os chunks, metadados e vetores em JSON timestampado, sem substituir snapshots anteriores.
-6. Substituir o conteúdo da collection dedicada e persistir cada chunk, embedding e metadados conforme o [contrato de dados](dados.md).
+6. **Implementado:** carregar um snapshot JSON explícito, confirmar interativamente a collection configurada, substituir seu conteúdo e verificar a persistência de chunks, embeddings e metadados conforme o [contrato de dados](dados.md).
 
 `PyPDFLoader` extrai texto do PDF; o fluxo não inclui OCR de páginas digitalizadas. A documentação do modelo limita cada entrada de embedding a 2.048 tokens. O modo supervisionado exige aprovação antes do envio e calcula uma estimativa local compatível com a heurística de batching do SDK. Essa estimativa controla o ritmo agregado, mas não é a contagem exata do Google nem garante que cada texto esteja abaixo do limite individual. Se o Gemini rejeitar uma entrada, a execução falha antes de qualquer persistência.
 
@@ -88,11 +92,11 @@ Na versão fixada `langchain-google-genai==2.1.9`, `output_dimensionality` é ar
 
 Cada execução substitui todo o conteúdo da collection dedicada. Não há ingestão incremental, deduplicação por hash, cache ou IDs determinísticos no MVP.
 
-No caminho `PGVector.from_texts()` da versão fixada, todos os embeddings são gerados antes de inicializar o store e excluir a collection anterior. Assim, uma falha de geração de embeddings anterior à inicialização deixa a collection antiga intacta. Depois que o store é inicializado com `pre_delete_collection=True`, o PGVector exclui e confirma a collection antiga antes de criá-la novamente. Essa exclusão e a nova carga não são uma substituição atômica:
+No caminho implementado, o snapshot é validado e todos os embeddings já existem antes de inicializar o store. `PGVector.from_embeddings()` recebe os vetores prontos, portanto não chama o provedor. Depois que o store é inicializado com `pre_delete_collection=True`, o PGVector exclui e confirma a collection antiga antes de criá-la novamente. Essa exclusão e a nova carga não são uma substituição atômica:
 
-- uma falha na API de embeddings antes da exclusão preserva a collection anterior;
-- uma falha depois da exclusão pode deixar a collection nova ausente ou vazia. No caminho `from_texts()` inspecionado, os vetores são gravados em uma operação transacional; escritas em múltiplas chamadas confirmadas separadamente poderiam deixar uma carga incompleta, mas não fazem parte da decisão atual;
-- não há transação que cubra simultaneamente a chamada externa de embeddings, a exclusão e toda a persistência.
+- uma falha ao ler/validar o snapshot ou na pré-verificação read-only ocorre antes da exclusão e preserva a collection anterior;
+- uma falha depois da exclusão pode deixar a collection nova ausente ou vazia. No caminho `from_embeddings()` usado, os vetores são gravados em uma operação transacional; escritas em múltiplas chamadas confirmadas separadamente poderiam deixar uma carga incompleta, mas não fazem parte da decisão atual;
+- não há transação que cubra a exclusão e toda a persistência.
 
 O alcance destrutivo fica limitado à collection configurada. A ingestão não apaga o volume Docker, o banco inteiro nem collections alheias ao projeto. O fluxo previsto é uma execução local controlada, sem coordenação de execuções concorrentes.
 
@@ -113,22 +117,24 @@ Não há metas aprovadas de latência, recall ou concorrência. A inclusão futu
 - [x] Aprovar 17 testes unitários do adaptador, incluindo dimensão, valores finitos, vetor não nulo, normalização L2, entradas vazias, preservação da ordem e tarefas presentes nos requests construídos.
 - [x] Validar com Gemini real, em uma chamada de documentos e uma de consulta, a integridade estrutural e o ranking semântico preliminar.
 - [x] Verificar no código-fonte do `langchain-postgres==0.0.15` que o PGVector usa as chamadas padrão da interface; nenhuma collection foi criada ou alterada.
-- [ ] Confirmar o schema físico no PostgreSQL, sem presumir que o ORM o criou corretamente.
-- [ ] Validar ingestão e reingestão com uma collection de teste, incluindo comportamento diante de falhas.
+- [x] Confirmar o schema físico no PostgreSQL, sem presumir que o ORM o criou corretamente: tabelas LangChain, `vector(1536)`, `jsonb` e extensão pgvector 0.8.7.
+- [x] Validar persistência e reingestão do snapshot real na collection configurada: 67 embeddings confirmados após cada execução, sem chamada ao Gemini.
+- [x] Cobrir por testes simulados pré-verificação read-only, recusa sem terminal, confirmação explícita e falha de confirmação por cardinalidade divergente.
+- [ ] Exercitar falha real após a exclusão da collection; permanece pendente porque essa operação pode deixar a collection sem dados e não é atômica.
 - [ ] Validar recuperação de até 10 resultados, resposta baseada no contexto e fallback literal quando não houver contexto suficiente.
 - [ ] Validar o fluxo ponta a ponta antes de declarar o README como instrução de uma aplicação RAG funcional.
 
 ## Modos de execução da ingestão
 
-**Estado:** inspeção e embeddings supervisionados em memória implementados; persistência e modo automático permanecem planejados. A opção `--preview-chunks` executa validação local adicional, mas não oferece seleção nem continuidade dos três modos.
+**Estado:** inspeção, geração supervisionada de snapshot e persistência supervisionada desse snapshot implementadas. O modo automático permanece planejado. A opção `--preview-chunks` executa validação local adicional, mas não oferece seleção nem continuidade dos três modos.
 
 | Ordem | Modo | Markdown por página | Relatório de chunks | Aprovação humana | Continuidade |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Inspeção | Obrigatório | Não gerado pelo modo; disponível separadamente via `--preview-chunks` | Não solicitada | **Implementado:** valida PDF e Markdown desta execução, informa contagens e caminho e encerra antes de fragmentar. |
-| 2 | Supervisionado | Obrigatório | Obrigatório para revisão | Explícita, depois da validação e revisão dos chunks | **Parcialmente implementado:** gera embeddings após aprovação e grava snapshot JSON local; persistência no PostgreSQL ainda pendente. |
+| 2 | Supervisionado | Obrigatório | Obrigatório para revisão | Explícita antes da geração; nova confirmação antes de substituir a collection | **Implementado em duas invocações explícitas:** `--supervised` preserva o snapshot JSON; `--persist-snapshot <JSON>` substitui e verifica somente a collection configurada. |
 | 3 | Automático | Configurável | Opcional; as validações dos chunks são obrigatórias | Não solicitada | Planejado: continua sem interação após as validações obrigatórias. |
 
-O modo supervisionado é o caminho interativo do MVP. Os modos compartilham a extração e as validações, sem duplicar o pipeline. Inspeção e prévia local exigem somente `PDF_PATH`; a geração supervisionada exige credenciais Gemini, mas não configuração nem conexão com o PostgreSQL.
+O modo supervisionado é o caminho interativo do MVP. Os modos compartilham a extração e as validações, sem duplicar o pipeline. Inspeção e prévia local exigem somente `PDF_PATH`; a geração supervisionada exige credenciais Gemini, mas não configuração nem conexão com o PostgreSQL. A persistência de um snapshot é uma execução separada, não chama Gemini e exige configuração e conexão com o PostgreSQL.
 
 **Controle de qualidade implementado na inspeção:** validar abertura e leitura, exigir que `page` corresponda à posição base zero no resultado do loader e verificar que páginas com texto têm `source`. Páginas vazias são registradas e informadas sem renumeração; uma página vazia isolada não invalida o PDF. Ausência de texto utilizável interrompe a execução. O Markdown é gerado a partir das páginas desta execução, e seus bytes são lidos e comparados com a representação esperada. Arquivo idêntico é reutilizado; arquivo divergente causa falha sem sobrescrita. Essa comparação confirma fidelidade à extração, não a qualidade semântica da extração em relação ao PDF. O Markdown é artefato de inspeção, não entrada da fragmentação.
 

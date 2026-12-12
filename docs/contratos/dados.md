@@ -4,7 +4,7 @@
 
 Este documento define a forma lógica dos dados do MVP que persistirá os chunks na collection dedicada `PG_VECTOR_COLLECTION_NAME`, usando `PGVector` de `langchain-postgres==0.0.15`.
 
-O contrato lógico está aprovado. O mapeamento abaixo é o esperado a partir do ORM da versão fixada; ele **não comprova** que as tabelas ou colunas existam no banco. O schema real permanece pendente de inspeção.
+O contrato lógico está aprovado. O mapeamento abaixo foi inicialmente inferido do ORM da versão fixada e não comprovava a existência física no banco. Em 2026-12-12, a integração criou e inspecionou as tabelas no banco do projeto; confirmou `langchain_pg_embedding.embedding` como `vector(1536)`, `cmetadata` como `jsonb` e a extensão pgvector 0.8.7. A persistência de 67 chunks e a reingestão foram verificadas contra o snapshot real.
 
 ## Entidades lógicas
 
@@ -65,7 +65,7 @@ Com `use_jsonb=True`, o ORM de `langchain-postgres==0.0.15` define as seguintes 
 
 Os metadados lógicos `source`, `page` e `chunk_index` pertencem ao objeto JSONB `cmetadata`; não são colunas SQL independentes. O ORM define um índice GIN para `cmetadata`. Isso não equivale a um índice vetorial aproximado.
 
-O comprimento `1536` deve ser passado à configuração do `PGVector` para que o tipo seja declarado como `vector(1536)` e rejeite dimensões diferentes. A extensão `vector` é instalada pelo bootstrap do Compose; o schema das tabelas é criado pela integração quando o store é inicializado, se a conta tiver permissão.
+O comprimento `1536` é passado à configuração do `PGVector` para que o tipo seja declarado como `vector(1536)` e rejeite dimensões diferentes. A extensão `vector` é instalada pelo bootstrap do Compose; o schema das tabelas é criado pela integração quando o store é inicializado, se a conta tiver permissão.
 
 ## Integridade entre persistência e consulta
 
@@ -73,9 +73,9 @@ O comprimento `1536` deve ser passado à configuração do `PGVector` para que o
 - A distância inicial será cosseno, sem índice HNSW ou IVFFlat.
 - Uma troca incompatível de modelo ou dimensão requer descartar o conteúdo da collection dedicada e reingeri-lo; não se devem comparar vetores de espaços incompatíveis.
 
-## Verificação pendente
+## Verificação e evidência de integração
 
-O daemon Docker não estava disponível durante a preparação deste documento. Portanto, não foram consultados `information_schema`, `pg_catalog`, tabelas do LangChain ou valores de `vector_dims()` no banco. O mapeamento acima é uma expectativa baseada nas classes ORM instaladas, não uma constatação do estado físico do banco.
+Em 2026-12-12, foram consultados os catálogos do PostgreSQL após a criação do schema pelo `PGVector`. A collection dedicada recebeu 67 documentos e foi reingerida; após ambas as execuções, a confirmação comparou textos, metadados, dimensões e valores vetoriais ao snapshot. Não houve chamada ao provedor de embeddings durante a persistência.
 
 ## Referências
 

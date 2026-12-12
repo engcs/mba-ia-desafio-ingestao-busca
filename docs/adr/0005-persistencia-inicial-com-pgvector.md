@@ -32,7 +32,7 @@ Decisão validada pelo responsável pelo projeto em 2026-12-01.
 
 O MVP utilizará `PGVector` de `langchain-postgres==0.0.15` para persistir e recuperar chunks no PostgreSQL com pgVector. A collection será dedicada ao projeto e identificada pela configuração `PG_VECTOR_COLLECTION_NAME`.
 
-O contrato lógico e o mapeamento ORM esperado estão descritos em [`docs/contratos/dados.md`](../contratos/dados.md). Esse mapeamento foi inferido da versão instalada do pacote; o schema real do banco permanece pendente de inspeção.
+O contrato lógico e o mapeamento ORM esperado estão descritos em [`docs/contratos/dados.md`](../contratos/dados.md). Na data desta decisão, o mapeamento era uma expectativa da versão instalada e o schema real permanecia pendente de inspeção.
 
 ## O que não fazer
 
@@ -59,8 +59,8 @@ O contrato lógico e o mapeamento ORM esperado estão descritos em [`docs/contra
 
 ## Limitações e riscos conhecidos
 
-- A versão instalada define duas tabelas ORM para collections e embeddings, mas a existência e o schema dessas tabelas no banco não foram verificados.
-- O banco não pôde ser inspecionado nesta sessão porque o daemon Docker não estava disponível.
+- Na data da decisão, a existência e o schema das tabelas ORM não tinham sido verificados; a evidência posterior consta abaixo.
+- Na data da decisão, o banco não pôde ser inspecionado porque o daemon Docker não estava disponível.
 - A compatibilidade direta entre PGVector e o adaptador Gemini para solicitar 1.536 dimensões ainda precisa ser resolvida e validada; ver ADR-0006 e o contrato operacional.
 
 ## Condições que justificariam uma revisão futura
@@ -74,7 +74,7 @@ O contrato lógico e o mapeamento ORM esperado estão descritos em [`docs/contra
 - README do desafio no baseline `dba3926db2ef4b985569c51d5c8ace6e2c571b06`, que exige PostgreSQL com pgVector e recomenda o uso de `PGVector`.
 - `pyproject.toml` e `uv.lock`, que fixam `langchain-postgres==0.0.15`.
 - Implementação ORM incluída na distribuição local de `langchain-postgres==0.0.15`; o mapeamento esperado está resumido em [`docs/contratos/dados.md`](../contratos/dados.md).
-- **Pendente de evidências:** inspeção do schema real no banco.
+- **Evidência posterior (2026-12-12):** após correção do conflito de portas local, o schema foi criado e inspecionado no banco do projeto; `vector(1536)`, `jsonb` e persistência via `PGVector.from_embeddings()` foram validados em carga e reingestão de 67 vetores.
 
 ## ADRs relacionados
 

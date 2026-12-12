@@ -18,7 +18,7 @@ Registro das decisões, pré-requisitos e etapas restantes para concluir e valid
 - [x] Executar 17 testes unitários do adaptador sem chamadas à API; todos aprovados.
 - [x] Validar o adaptador com Gemini real usando quatro textos sintéticos e uma consulta; os cinco vetores passaram pelos critérios estruturais e D1/D4 superaram D2/D3.
 - [x] Confirmar no código-fonte a compatibilidade do adaptador com as chamadas padrão do `langchain-postgres==0.0.15`, sem criar ou alterar collections.
-- [ ] Completar o carregamento e a validação das configurações restantes de PDF, PostgreSQL/pgVector e modelo de chat; o adaptador já carrega `GOOGLE_EMBEDDING_MODEL` sem expor valores secretos.
+- [ ] Carregar e validar `GOOGLE_LLM_MODEL` quando busca/chat forem implementados; PDF, banco e modelo de embeddings já são validados nos modos correspondentes, sem expor valores secretos.
 
 ## Fase 3 — implementar o fluxo mínimo
 
@@ -28,9 +28,9 @@ O [contrato dos modos de ingestão](docs/contratos/operacao.md#modos-de-execuç�
 
 1. [x] **Modo de inspeção:** exige somente `PDF_PATH`; valida leitura, ordem e páginas vazias; gera Markdown e compara seus bytes com a extração desta execução. Informa contagens e caminho, depois encerra antes do chunking, embeddings ou banco. Coberto por testes, inclusive falhas e artefato divergente.
    - [x] **Prévia local dos chunks:** `uv run --locked python src/ingest.py --preview-chunks` reutiliza a inspeção e salva `ingest/<nome>.chunks.md` com texto integral, página, índice, intervalos e overlap observado. Valida limites, ordem, metadados, correspondência dos offsets com a página e cobertura de todo o conteúdo não branco. Não chama serviços externos; cobertura sintética e PDF real foram validados.
-2. [ ] **Modo supervisionado completo:** reutilizar inspeção e prévia, apresentar ambos os artefatos e exigir aprovação explícita após validar e revisar os chunks. Após a aprovação, continuar com a mesma lista de chunks validada, gerar todos os embeddings e só então persistir via pgVector. A geração em memória, com limite configurável de tokens por minuto, está implementada; a persistência e a validação integrada ainda estão pendentes.
+2. [x] **Fluxo supervisionado com persistência:** `--supervised` reutiliza inspeção e prévia, exige aprovação, gera todos os embeddings e salva snapshot JSON. `--persist-snapshot <JSON>` valida o artefato, consulta o banco em modo somente de leitura, exige confirmação da substituição e persiste os vetores precomputados via PGVector, sem nova chamada Gemini. As duas invocações mantêm explícitos os gates de aprovação e a separação entre API e banco.
    - [x] **Simulação local:** `--simulate-supervised` solicita aprovação em terminal e encaminha os textos da prévia validada, na mesma ordem, a um provedor fictício em memória. Recusa, cancelamento e execução não interativa impedem a chamada. Não usa Gemini nem banco; não substitui a validação do modo completo.
-    - [x] **Modo supervisionado com snapshot local:** `--supervised` exige PDF e configurações Gemini, solicita aprovação antes de criar o adaptador, envia os mesmos chunks na ordem original e grava texto, metadados e vetores num JSON UTC timestampado somente após validar o conjunto completo. Snapshots anteriores não são sobrescritos nem removidos; ficam em `ingest/` para estudo e versionamento. O orçamento `GOOGLE_EMBEDDING_TPM_LIMIT` tem padrão de 25.000 tokens estimados em janela móvel de 60 segundos. Os testes cobrem aprovação, recusa, ordem, dimensões, normalização, espera entre janelas, conteúdo do JSON e preservação de snapshots. Uma tentativa real com 67 chunks foi interrompida em 2026-12-12 por `RESOURCE_EXHAUSTED` (limite de 30.000 TPM); uma execução posterior concluiu 67 embeddings em memória, com estimativa total de 42.242 tokens e espera de 61 segundos entre grupos, mas antecedeu o exportador. Após sua inclusão, uma nova execução real gerou `ingest/document.embeddings.20261212T212751.922329Z.json`, validado com 67 vetores de 1.536 dimensões e norma L2 unitária. Nenhuma dessas execuções acessou o PostgreSQL.
+    - [x] **Modo supervisionado com snapshot local:** `--supervised` exige PDF e configurações Gemini, solicita aprovação antes de criar o adaptador, envia os mesmos chunks na ordem original e grava texto, metadados e vetores num JSON UTC timestampado somente após validar o conjunto completo. Snapshots anteriores não são sobrescritos nem removidos; ficam em `ingest/` para estudo e versionamento. O orçamento `GOOGLE_EMBEDDING_TPM_LIMIT` tem padrão de 25.000 tokens estimados em janela móvel de 60 segundos. Os testes cobrem aprovação, recusa, ordem, dimensões, normalização, espera entre janelas, conteúdo do JSON e preservação de snapshots. Uma tentativa real com 67 chunks foi interrompida em 2026-12-12 por `RESOURCE_EXHAUSTED` (limite de 30.000 TPM); uma execução posterior concluiu 67 embeddings em memória, com estimativa total de 42.242 tokens e espera de 61 segundos entre grupos, mas antecedeu o exportador. Após sua inclusão, uma nova execução real gerou `ingest/document.embeddings.20261212T212751.922329Z.json`, validado com 67 vetores de 1.536 dimensões e norma L2 unitária. A geração dos embeddings não acessou o PostgreSQL; a persistência foi executada separadamente via snapshot.
 3. [ ] **Modo automático:** somente após validar o supervisionado, oferecer execução não interativa por seleção explícita. A geração dos relatórios poderá ser configurável; suas validações continuarão obrigatórias. Qualquer falha obrigatória bloqueará embeddings e persistência.
 
 Os itens de integração abaixo continuam necessários ao fluxo completo, mas não bloqueiam a inspeção nem a prévia local dos chunks.
@@ -46,8 +46,8 @@ Os itens de integração abaixo continuam necessários ao fluxo completo, mas n�
 - [x] Revisar humanamente o relatório integral dos chunks do PDF real; revisão aprovada pelo responsável. A validação automática cobre estrutura e cobertura de texto, não qualidade semântica.
 - [ ] Decidir se títulos de página e sintaxe Markdown devem integrar o texto dos futuros embeddings; os chunks atuais ainda usam o texto extraído diretamente.
 - [x] Gerar e validar embeddings após aprovação e preservar o resultado em snapshot JSON timestampado.
-- [ ] Persistir embeddings e chunks e substituir o conteúdo da collection dedicada via PGVector.
-- [ ] Tratar e reportar falhas sem indicar sucesso quando a geração de embeddings ou a persistência falhar; manter explícito que a substituição da collection não é atômica.
+- [x] Persistir embeddings e chunks do snapshot e substituir somente o conteúdo da collection dedicada via `PGVector.from_embeddings()`, sem regenerar embeddings.
+- [x] Tratar falhas sem indicar sucesso; validar antes de excluir e confirmar após gravar. A substituição da collection não é atômica e uma falha depois da exclusão pode deixá-la vazia.
 
 **Hipóteses de evolução, sem bloquear o MVP:** avaliar cada ideia separadamente e adotá-la só se resolver um problema observado.
 
@@ -62,10 +62,12 @@ Os itens de integração abaixo continuam necessários ao fluxo completo, mas n�
 
 ## Fase 4 — validar o banco e o comportamento
 
-- [ ] Iniciar o banco e confirmar que o bootstrap instalou a extensão `vector`.
-- [ ] Inspecionar o schema físico do PostgreSQL e compará-lo ao mapeamento ORM esperado documentado em `docs/contratos/dados.md`.
-- [ ] Validar o schema do PostgreSQL e a persistência após a implementação da ingestão; a validação do adaptador Gemini foi concluída na Fase 2.
-- [ ] Validar a ingestão e a reingestão da collection dedicada em ambiente de teste, incluindo falhas antes e depois da exclusão.
+- [x] Iniciar o banco e confirmar que o bootstrap instalou a extensão `vector` (versão 0.8.7).
+- [x] Inspecionar o schema físico do PostgreSQL: `langchain_pg_embedding.embedding` é `vector(1536)` e `cmetadata` é `jsonb`.
+- [x] Validar a persistência do snapshot real: 67 embeddings confirmados, sem chamada ao Gemini.
+- [x] Validar reingestão da collection configurada: segunda carga substituiu os dados anteriores e confirmou 67 embeddings.
+- [x] Cobrir em testes recusa de persistência sem terminal, confirmação explícita, pré-verificação em transação read-only e divergência de cardinalidade.
+- [ ] Exercitar uma falha real após a exclusão; a operação não é atômica e esse cenário pode deixar a collection configurada vazia.
 - [ ] Validar consultas respondíveis e perguntas sem resposta suficiente no contexto, incluindo o fallback literal esperado.
 - [ ] Executar e validar o fluxo completo conforme a ordem de execução documentada no README.
 - [x] Atualizar o README para registrar o adaptador e seus resultados sem declarar funcional o fluxo RAG completo.

@@ -56,14 +56,14 @@ A substituição integral satisfaz o fluxo de um PDF e uma collection dedicada s
 ### Negativas
 
 - Toda execução refaz a extração e a geração dos embeddings.
-- Uma falha após a exclusão pode deixar a collection ausente ou vazia. O caminho `from_texts()` insere os embeddings em uma operação transacional; uma carga incompleta exigiria que a implementação dividisse a persistência em várias escritas confirmadas separadamente.
+- Uma falha após a exclusão pode deixar a collection ausente ou vazia. O caminho `from_embeddings()` insere os embeddings em uma operação transacional; uma carga incompleta exigiria que a implementação dividisse a persistência em várias escritas confirmadas separadamente.
 - O acesso pode ficar sem os vetores anteriores enquanto ocorre a substituição.
 
 ## Limitações e riscos conhecidos
 
-- No `PGVector.from_texts()` da versão fixada, os embeddings são gerados antes de inicializar o store e excluir a collection. Assim, uma falha na API de embeddings antes dessa etapa mantém a collection anterior.
-- Depois que o store é inicializado, a exclusão da collection é confirmada separadamente da criação e da carga. Não há transação que inclua chamada externa de embeddings, exclusão e persistência completa.
-- No caminho `from_texts()` inspecionado, os vetores são enviados em uma operação `add_embeddings()` e confirmados em uma transação. Se essa operação falhar, a collection nova fica sem os vetores dessa carga; escritas em lotes separados não fazem parte da decisão atual.
+- A aplicação carrega e valida o snapshot antes de inicializar o PGVector; não há chamada de embeddings durante a persistência. A inicialização do store exclui e confirma a collection anterior antes da escrita dos vetores precomputados.
+- Depois que o store é inicializado, a exclusão da collection é confirmada separadamente da criação e da carga. Não há transação que inclua exclusão e persistência completa.
+- No caminho `from_embeddings()` utilizado, os vetores são enviados em uma operação `add_embeddings()` e confirmados em uma transação. Se essa operação falhar, a collection nova pode ficar sem os vetores dessa carga; escritas em lotes separados não fazem parte da decisão atual.
 - O fluxo atual não implementa trava para execuções concorrentes; o uso previsto é uma execução local controlada.
 
 ## Condições que justificariam uma revisão futura
@@ -75,10 +75,10 @@ A substituição integral satisfaz o fluxo de um PDF e uma collection dedicada s
 
 ## Referências e evidências
 
-- Implementação instalada de `PGVector` em `langchain-postgres==0.0.15`: `from_texts()` gera embeddings antes da criação do store; `pre_delete_collection=True` exclui e confirma a collection antes de recriá-la.
+- Implementação instalada de `PGVector` em `langchain-postgres==0.0.15`: `from_embeddings()` usa vetores previamente gerados; `pre_delete_collection=True` exclui e confirma a collection antes de recriá-la e adicionar os vetores.
 - [ADR-0005](0005-persistencia-inicial-com-pgvector.md) — integração de persistência escolhida.
-- `src/ingest.py` — ponto de entrada previsto, ainda sem implementação funcional.
-- **Pendente de evidências:** teste prático de reingestão e de falha de persistência com uma collection de teste.
+- `src/ingest.py` — valida e persiste o snapshot e verifica os dados após a gravação.
+- **Evidência posterior (2026-12-12):** o snapshot real de 67 vetores foi persistido e reingerido na collection configurada, confirmando que a carga substitui o conjunto anterior. Falha real depois da exclusão continua sem teste prático, pois pode deixar a collection sem dados; o risco permanece documentado.
 
 ## ADRs relacionados
 

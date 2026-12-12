@@ -12,9 +12,9 @@ Cada ADR registra uma decisão arquitetural relevante, seu contexto e consequên
 | [ADR-0002](0002-escopo-minimo-da-aplicacao-rag.md) | Limitar a implementação ao RAG mínimo via CLI | Aceito | 2026-12-01 | Validada pelo responsável |
 | [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) | Padronizar ambiente e dependências com uv, preservando pip | Aceito | 2026-12-01 | Evidência de aprovação pendente |
 | [ADR-0004](0004-provedor-e-modelos-gemini.md) | Usar Gemini para chat e embeddings | Aceito | 2026-12-01 | Evidência de aprovação pendente de identificação |
-| [ADR-0005](0005-persistencia-inicial-com-pgvector.md) | Usar PGVector do LangChain na persistência inicial | Aceito | 2026-12-01 | Validada pelo responsável; schema real pendente |
+| [ADR-0005](0005-persistencia-inicial-com-pgvector.md) | Usar PGVector do LangChain na persistência inicial | Aceito | 2026-12-01 | Validada pelo responsável; schema e persistência verificados em 2026-12-12 |
 | [ADR-0006](0006-dimensao-e-busca-vetorial.md) | Fixar embeddings em 1.536 dimensões e iniciar com busca exata | Aceito | 2026-12-01 | Validada pelo responsável; benchmark pendente |
-| [ADR-0007](0007-reingestao-por-substituicao-integral.md) | Substituir integralmente a collection em cada ingestão | Aceito | 2026-12-01 | Validada pelo responsável; teste de reingestão pendente |
+| [ADR-0007](0007-reingestao-por-substituicao-integral.md) | Substituir integralmente a collection em cada ingestão | Aceito | 2026-12-01 | Validada pelo responsável; reingestão verificada em 2026-12-12 |
 | [ADR-0008](0008-adaptador-compartilhado-de-embeddings.md) | Centralizar o contrato de embeddings em adaptador próprio | Aceito | 2026-12-05 | Aprovada pelo responsável; adaptador validado |
 | [ADR-0009](0009-diagnosticos-completos-de-falhas.md) | Registrar diagnósticos completos de falhas técnicas | Aceito | 2026-12-12 | Logging do provedor Gemini implementado; cobertura restante pendente |
 
