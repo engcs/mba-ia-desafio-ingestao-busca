@@ -70,7 +70,7 @@ A collection deve conter vetores de um único modelo e espaço semântico. Se tr
 
 ### Adaptador de embeddings
 
-`src/embeddings.py` implementa a interface `Embeddings` do LangChain por composição com `GoogleGenerativeAIEmbeddings`. O adaptador lê `GOOGLE_EMBEDDING_MODEL`, solicita 1.536 dimensões e usa `RETRIEVAL_DOCUMENT` para textos e `RETRIEVAL_QUERY` para consultas. Ele valida as saídas e aplica normalização L2 local; batching e retry continuam delegados à biblioteca/cliente Google fixados. O contrato e os limites estão nos [contratos de dados e operação](docs/contratos/README.md).
+`src/embeddings.py` implementa a interface `Embeddings` do LangChain por composição com `GoogleGenerativeAIEmbeddings`. O adaptador lê `GOOGLE_EMBEDDING_MODEL`, solicita 1.536 dimensões e usa `RETRIEVAL_DOCUMENT` para textos e `RETRIEVAL_QUERY` para consultas. Ele valida as saídas e aplica normalização L2 local. No modo supervisionado, `src/ingest.py` limita o envio pela estimativa de tokens em uma janela móvel, configurável por `GOOGLE_EMBEDDING_TPM_LIMIT` (padrão: 25.000 por minuto); a estimativa não é uma contagem exata do Google. O contrato e os limites estão nos [contratos de dados e operação](docs/contratos/README.md).
 
 **Validação em 2026-12-02:** 17 testes unitários aprovados e integração real com quatro textos sintéticos e uma consulta aprovada quanto à integridade vetorial e ao ranking semântico preliminar. D1 e D4 ficaram acima de D2 e D3. Essa verificação não usou PDF, PostgreSQL ou chat e não significa que o fluxo RAG esteja funcional. Consulte o [relatório de validação](docs/validacoes/embeddings-gemini-2026-12-02.md) para as métricas e os resultados completos.
 
@@ -195,9 +195,9 @@ Crie o arquivo local a partir do template:
 Copy-Item .env.example .env
 ```
 
-O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser definido no ambiente ou no `.env`; não chamam Gemini nem acessam PostgreSQL. O modo `--supervised` também exige `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, mas não exige configuração do banco: só envia os chunks ao Gemini depois da aprovação e mantém os vetores em memória. A URL do banco e o nome da collection serão necessários para a futura etapa de persistência. `GOOGLE_LLM_MODEL` será necessário para o chat. Não versione o `.env` nem compartilhe chaves de API. O `.gitignore` já exclui esse arquivo.
+O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser definido no ambiente ou no `.env`; não chamam Gemini nem acessam PostgreSQL. O modo `--supervised` também exige `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, mas não exige configuração do banco: só envia os chunks ao Gemini depois da aprovação e mantém os vetores em memória. `GOOGLE_EMBEDDING_TPM_LIMIT` configura o teto local de tokens estimados por minuto e assume 25.000 quando omitido. A URL do banco e o nome da collection serão necessários para a futura etapa de persistência. `GOOGLE_LLM_MODEL` será necessário para o chat. Não versione o `.env` nem compartilhe chaves de API. O `.gitignore` já exclui esse arquivo.
 
-`GOOGLE_EMBEDDING_MODEL` já é carregada pelo adaptador compartilhado. A configuração `GOOGLE_LLM_MODEL` ainda deverá ser carregada e usada quando o chat for implementado.
+`GOOGLE_EMBEDDING_MODEL` já é carregada pelo adaptador compartilhado. `GOOGLE_EMBEDDING_TPM_LIMIT` é opcional e deve ser configurada abaixo da cota TPM disponível no projeto. A configuração `GOOGLE_LLM_MODEL` ainda deverá ser carregada e usada quando o chat for implementado.
 
 ## Ordem de execução
 
@@ -237,9 +237,9 @@ O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser d
    uv run --locked python src/ingest.py --supervised
    ```
 
-   O comando valida o PDF e as configurações do Gemini, gera a prévia e exige revisão humana em terminal interativo. A confirmação mostra que **todos os chunks validados** serão enviados ao Google Gemini. `N`/`n`, cancelamento, execução não interativa ou falha de validação impedem a chamada. Os vetores retornados são validados pelo adaptador e permanecem apenas em memória; não há conexão nem escrita no PostgreSQL. Com pip e o ambiente ativado, use `python src/ingest.py --supervised`.
+   O comando valida o PDF e as configurações do Gemini, gera a prévia, mostra a estimativa local de tokens e o orçamento por minuto e exige revisão humana em terminal interativo. A confirmação mostra que **todos os chunks validados** serão enviados ao Google Gemini, respeitando o orçamento configurado e aguardando quando necessário. `N`/`n`, cancelamento, execução não interativa ou falha de validação impedem a chamada. Os vetores retornados são validados pelo adaptador e permanecem apenas em memória; não há conexão nem escrita no PostgreSQL. Com pip e o ambiente ativado, use `python src/ingest.py --supervised`.
 
-   A revisão humana não conta tokens. O limite de 1.000 caracteres por chunk não garante, por si só, o limite de 2.048 tokens do modelo; se o Gemini rejeitar um texto, a execução termina sem persistir dados. A persistência é uma etapa posterior e separada.
+   A estimativa local reproduz a heurística de batching do SDK, não a contagem exata do Google. O limite de 1.000 caracteres por chunk também não garante, por si só, o limite individual de 2.048 tokens do modelo; se o Gemini rejeitar um texto, a execução termina sem persistir dados. A persistência é uma etapa posterior e separada.
 
    Os testes automatizados exercitam a aprovação com provedor e cliente Google simulados. Verificam ordem dos textos, parâmetros, vetores normalizados e bloqueio antes da aprovação, sem chamadas externas nem acesso ao banco.
 

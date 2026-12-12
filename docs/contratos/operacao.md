@@ -12,9 +12,9 @@ Este documento define o fluxo esperado de ingestão e consulta do MVP. O fluxo c
 
 As pré-condições verificam presença e caminho; não validam a chave com o Google nem testam a conexão ou o schema do PostgreSQL. O modo de inspeção então abre o PDF localmente, mas não chama Gemini nem altera o banco. `GOOGLE_LLM_MODEL` não é requisito da inspeção nem da ingestão; será necessário no chat.
 
-`validate_supervised_preconditions()` exige `PDF_PATH`, `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, além de confirmar que o caminho aponta para um arquivo existente. Não exige `DATABASE_URL` nem `PG_VECTOR_COLLECTION_NAME`, não testa a chave com o Google e não conecta ao PostgreSQL.
+`validate_supervised_preconditions()` exige `PDF_PATH`, `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, valida `GOOGLE_EMBEDDING_TPM_LIMIT` quando definida e confirma que o caminho aponta para um arquivo existente. A variável de limite é opcional e assume 25.000 tokens estimados por minuto. O modo não exige `DATABASE_URL` nem `PG_VECTOR_COLLECTION_NAME`, não testa a chave com o Google e não conecta ao PostgreSQL.
 
-Se faltar configuração, o erro informa os nomes das variáveis, nunca seus valores. Dez testes unitários cobrem as pré-condições de ingestão, inspeção e modo supervisionado:
+Se faltar configuração, o erro informa os nomes das variáveis, nunca seus valores. Os testes unitários cobrem as pré-condições de ingestão, inspeção e modo supervisionado, inclusive o valor padrão e a validação do orçamento TPM:
 
 ```console
 uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
@@ -42,15 +42,15 @@ A validação falha antes de qualquer integração externa se houver chunks vazi
 
 O arquivo idêntico é reutilizado; um destino existente com conteúdo divergente causa falha sem sobrescrita. O relatório contém o texto do PDF e repete regiões de overlap; sua revisão é humana e seu versionamento requer avaliar o conteúdo. Essa etapa confirma propriedades estruturais e cobertura, não a qualidade semântica dos limites nem a qualidade de recuperação.
 
-O modo de inspeção padrão imprime as quantidades de páginas e páginas com texto, a lista de páginas vazias em base um e o caminho do Markdown validado, sem imprimir conteúdo. Exige somente `PDF_PATH` e encerra antes do chunking. Os testes automatizados cobrem carregamento simulado, exportação, divisão, offsets, cobertura, metadados, ordem, saída do CLI, simulação e aprovação do modo supervisionado: 57 testes de ingestão e 74 testes da suíte passaram. Persistência e modo automático ainda não estão implementados.
+O modo de inspeção padrão imprime as quantidades de páginas e páginas com texto, a lista de páginas vazias em base um e o caminho do Markdown validado, sem imprimir conteúdo. Exige somente `PDF_PATH` e encerra antes do chunking. Em 2026-12-12, passaram 64 testes de ingestão e 82 testes da suíte, cobrindo carregamento simulado, exportação, divisão, offsets, cobertura, metadados, ordem, saída do CLI, simulação, aprovação e limite TPM. Persistência e modo automático ainda não estão implementados.
 
 **Validação local:** a inspeção do PDF real confirmou 34 páginas com texto, nenhuma página vazia. A prévia local validou 67 chunks, de 429 a 999 caracteres, com offsets correspondentes às páginas e cobertura de todo o conteúdo não branco. Os relatórios foram gravados em diretório temporário nesta validação. Não houve chamada a Gemini nem acesso ao PostgreSQL. A revisão humana dos limites foi aprovada pelo responsável.
 
 **Simulação supervisionada:** `--simulate-supervised` apresenta os relatórios e solicita confirmação `[S/N]` em terminal interativo; `S` ou `s` confirma e `N` ou `n` recusa. Outra resposta é informada como inválida e a pergunta é repetida, sem chamar o provedor. Após a confirmação, encaminha os textos dos mesmos chunks validados a uma função fictícia local, que devolve vetores sem significado semântico em memória. Recusa, cancelamento ou ausência de terminal impedem a chamada. A simulação não utiliza o adaptador Gemini nem acessa o banco e não constitui o modo supervisionado completo.
 
-**Ingestão supervisionada em memória:** `--supervised` exige as configurações de PDF e Gemini, mas não variáveis nem conexão com o banco. Depois de gerar e validar a prévia, o CLI informa que todos os chunks serão enviados ao Google Gemini e pede aprovação explícita em terminal interativo. A aprovação encaminha os mesmos textos da prévia, na ordem original, ao adaptador compartilhado; os embeddings são validados e normalizados e permanecem em memória. Recusa, cancelamento, entrada inválida não corrigida ou ausência de terminal impedem a criação do adaptador. Falhas do provedor não avançam para persistência, que ainda não está integrada.
+**Ingestão supervisionada em memória:** `--supervised` exige as configurações de PDF e Gemini, mas não variáveis nem conexão com o banco. Depois de gerar e validar a prévia, o CLI calcula e mostra a estimativa local de tokens, o número de grupos e o orçamento por minuto; então pede aprovação explícita em terminal interativo. A aprovação encaminha os mesmos textos da prévia, na ordem original, ao adaptador compartilhado, aguardando quando o orçamento da janela móvel exigir. Os embeddings são validados e normalizados e permanecem em memória. Recusa, cancelamento, entrada inválida não corrigida ou ausência de terminal impedem a criação do adaptador. Falhas do provedor não avançam para persistência, que ainda não está integrada.
 
-Em testes automatizados, `embed_approved_chunks()` recebe uma fábrica simulada; o adaptador real só é instanciado depois da aprovação. Os testes verificam ordem, cardinalidade, dimensão, normalização e bloqueio sem chamadas à API nem acesso ao PostgreSQL. O modo não conta tokens localmente: revisão humana e teto de caracteres não garantem que cada texto fique abaixo do limite em tokens do Gemini.
+Em testes automatizados, `embed_approved_chunks()` recebe uma fábrica simulada; o adaptador real só é instanciado depois da aprovação. Os testes verificam ordem, cardinalidade, dimensão, normalização, divisão pelo orçamento, espera entre janelas e bloqueio sem chamadas à API nem acesso ao PostgreSQL. A estimativa reproduz a heurística do SDK para controlar o ritmo; não é a contagem exata do Google e não garante que cada texto fique abaixo do limite individual em tokens do Gemini.
 
 1. Carregar o PDF indicado por `PDF_PATH` com `PyPDFLoader`, no modo por página.
 2. Preservar a origem (`source`) e a página (`page`, base zero) nos metadados. A biblioteca também fornece `page_label`; ele não substitui o número de página zero-based do contrato.
@@ -59,7 +59,7 @@ Em testes automatizados, `embed_approved_chunks()` recebe uma fábrica simulada;
 5. **Implementado até a geração em memória:** gerar embeddings de documento com o adaptador compartilhado de `src/embeddings.py`, que solicita 1.536 dimensões, usa `RETRIEVAL_DOCUMENT`, valida os vetores e os normaliza localmente em L2, conforme o [contrato vetorial](dados.md#contrato-vetorial). A chamada supervisionada ocorre somente após aprovação; os resultados não são persistidos.
 6. Substituir o conteúdo da collection dedicada e persistir cada chunk, embedding e metadados conforme o [contrato de dados](dados.md).
 
-`PyPDFLoader` extrai texto do PDF; o fluxo não inclui OCR de páginas digitalizadas. A documentação do modelo limita cada entrada de embedding a 2.048 tokens. O modo supervisionado exige aprovação antes do envio, mas não conta tokens localmente: 1.000 caracteres não garantem, por si só, que qualquer texto esteja abaixo do máximo. Se o Gemini rejeitar uma entrada, a execução falha antes de qualquer persistência; o contador local permanece uma possível evolução, não parte desta etapa.
+`PyPDFLoader` extrai texto do PDF; o fluxo não inclui OCR de páginas digitalizadas. A documentação do modelo limita cada entrada de embedding a 2.048 tokens. O modo supervisionado exige aprovação antes do envio e calcula uma estimativa local compatível com a heurística de batching do SDK. Essa estimativa controla o ritmo agregado, mas não é a contagem exata do Google nem garante que cada texto esteja abaixo do limite individual. Se o Gemini rejeitar uma entrada, a execução falha antes de qualquer persistência.
 
 ### Adaptador, dimensionalidade e tipos de tarefa
 
@@ -74,10 +74,12 @@ Na versão fixada `langchain-google-genai==2.1.9`, `output_dimensionality` é ar
 
 ### Lotes, cotas e falhas da API
 
-- O adaptador delegado 2.1.9 divide embeddings de documentos em lotes de até 100 textos e estima um máximo de 20.000 tokens por lote com uma heurística; isso não equivale a contar tokens exatos.
+- O adaptador delegado `langchain-google-genai==2.1.9` divide embeddings de documentos em lotes de até 100 textos e estima um máximo de 20.000 tokens por chamada com uma heurística; isso não equivale a contar tokens exatos.
+- A orquestração supervisionada agrupa os chunks até `GOOGLE_EMBEDDING_TPM_LIMIT` tokens estimados e aplica esse orçamento numa janela móvel de 60 segundos, com um segundo adicional de segurança. O padrão é 25.000, abaixo do limite gratuito observado de 30.000 TPM, e a aplicação aguarda a liberação da janela antes de enviar outro grupo. O teto local pode ser reduzido ou ajustado conforme a cota do projeto.
+- Cada grupo é enviado sequencialmente; o SDK ainda pode dividi-lo em chamadas internas de até 20.000 tokens estimados. O orçamento do grupo é reservado conservadoramente após a conclusão da chamada, inclusive em caso de falha.
 - O transporte Google fixado repete `ServiceUnavailable` com backoff inicial de 1 segundo, máximo de 10 segundos e multiplicador 1,3, com deadline de 60 segundos para `batch_embed_contents` e `embed_content`.
 - Essa política padrão não inclui erros de cota `RESOURCE_EXHAUSTED`; a aplicação não acrescenta retry específico de cota ou recuperação de lote parcial.
-- Limites de RPM, TPM e RPD dependem do projeto, modelo e nível de serviço e devem ser consultados no Google AI Studio. Nenhum limite fixo ou tamanho de lote adicional foi aprovado neste contrato.
+- Limites de RPM, TPM e RPD dependem do projeto, modelo e nível de serviço e devem ser consultados no Google AI Studio. O orçamento local controla somente os envios feitos por esta execução; não contabiliza chamadas concorrentes externas ao processo.
 - O adaptador Google envolve exceções da API em `GoogleGenerativeAIError`; o adaptador da aplicação lança `EmbeddingProviderError` com a operação e o tipo da falha, sem reproduzir a mensagem original que poderia conter dados sensíveis.
 
 ## Ciclo de vida e reexecução
