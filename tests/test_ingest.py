@@ -18,6 +18,7 @@ from src.embeddings import (
 )
 from src.ingest import (
     DEFAULT_GOOGLE_EMBEDDING_TPM_LIMIT,
+    EmbeddingArtifact,
     EmbeddingArtifactError,
     IngestionPreconditionError,
     MarkdownExportError,
@@ -30,6 +31,8 @@ from src.ingest import (
     PDFIngestionResult,
     PDFLoadError,
     PDFPageLoadResult,
+    PostgresIngestionError,
+    PostgresPreflightResult,
     REQUIRED_INGEST_ENV_VARS,
     REQUIRED_SUPERVISED_ENV_VARS,
     SupervisedIngestionError,
@@ -46,12 +49,16 @@ from src.ingest import (
     main,
     load_pdf_pages,
     preview_pdf_chunks,
+    preflight_postgres_collection,
+    persist_snapshot_to_postgres,
+    run_snapshot_persistence,
     render_chunks_markdown,
     render_pages_markdown,
     run_supervised_simulation,
     validate_ingest_preconditions,
     validate_inspection_preconditions,
     validate_supervised_preconditions,
+    validate_snapshot_persistence_preconditions,
     validate_pdf_chunk_spans,
 )
 
@@ -62,7 +69,7 @@ class IngestPreconditionTests(unittest.TestCase):
             "PDF_PATH": pdf_path,
             "GOOGLE_API_KEY": "unit-test-api-key",
             "GOOGLE_EMBEDDING_MODEL": "unit-test-embedding-model",
-            "DATABASE_URL": "postgresql://localhost/unit_test",
+            "DATABASE_URL": "postgresql://127.0.0.1:5434/unit_test",
             "PG_VECTOR_COLLECTION_NAME": "unit_test_collection",
         }
 
@@ -1401,6 +1408,299 @@ class EmbeddingArtifactLoadTests(unittest.TestCase):
                 load_embeddings_json(path)
 
 
+class PostgresSnapshotIngestionTests(unittest.TestCase):
+    @staticmethod
+    def artifact() -> EmbeddingArtifact:
+        vector = [1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 1)
+        return EmbeddingArtifact(
+            source_pdf="sample.pdf",
+            embedding={
+                "model": "gemini-test-model",
+                "dimension": OUTPUT_DIMENSIONALITY,
+                "task_type": DOCUMENT_TASK_TYPE,
+                "normalization": "L2",
+            },
+            chunks=[
+                Document(
+                    page_content="Persistir este chunk.",
+                    metadata={
+                        "source": "sample.pdf",
+                        "page": 0,
+                        "chunk_index": 0,
+                    },
+                )
+            ],
+            vectors=[vector],
+        )
+
+    @staticmethod
+    def readonly_connection() -> tuple[MagicMock, MagicMock]:
+        engine = MagicMock()
+        connection = MagicMock()
+        engine.connect.return_value.__enter__.return_value = connection
+        connection.begin.return_value.__enter__.return_value = MagicMock()
+        connection.begin.return_value.__enter__.return_value.__exit__.return_value = (
+            False
+        )
+        return engine, connection
+
+    def test_preflight_checks_database_and_collection_read_only(self) -> None:
+        engine, connection = self.readonly_connection()
+        identity = MagicMock()
+        identity.one.return_value = ("rag", "postgres", "cluster-id")
+        extension = MagicMock()
+        extension.scalar_one_or_none.return_value = "0.8.7"
+        tables = MagicMock()
+        tables.one.return_value = (None, None)
+        connection.execute.side_effect = [
+            MagicMock(),
+            identity,
+            extension,
+            tables,
+        ]
+
+        with patch("sqlalchemy.create_engine", return_value=engine):
+            result = preflight_postgres_collection(
+                "postgresql+psycopg://safe-test-url",
+                "project_collection",
+            )
+
+        self.assertEqual(result.database, "rag")
+        self.assertEqual(result.user, "postgres")
+        self.assertEqual(result.cluster_identifier, "cluster-id")
+        self.assertEqual(result.pgvector_version, "0.8.7")
+        self.assertFalse(result.collection_exists)
+        self.assertEqual(result.collection_embedding_count, 0)
+        self.assertIn(
+            "SET TRANSACTION READ ONLY",
+            str(connection.execute.call_args_list[0].args[0]),
+        )
+        engine.dispose.assert_called_once_with()
+
+    def test_preflight_rejects_database_outside_project(self) -> None:
+        engine, connection = self.readonly_connection()
+        identity = MagicMock()
+        identity.one.return_value = ("other_db", "postgres", "cluster-id")
+        connection.execute.side_effect = [MagicMock(), identity]
+
+        with (
+            patch("sqlalchemy.create_engine", return_value=engine),
+            self.assertRaisesRegex(PostgresIngestionError, "não aponta"),
+        ):
+            preflight_postgres_collection(
+                "postgresql+psycopg://safe-test-url",
+                "project_collection",
+            )
+
+        engine.dispose.assert_called_once_with()
+
+    def test_preflight_logs_full_traceback_with_database_password_redacted(
+        self,
+    ) -> None:
+        database_url = (
+            "postgresql+psycopg://postgres:unit-secret@127.0.0.1:5434/rag"
+        )
+        with (
+            patch(
+                "sqlalchemy.create_engine",
+                side_effect=RuntimeError(f"connection failed for {database_url}"),
+            ),
+            self.assertLogs("src.ingest", level="ERROR") as captured,
+            self.assertRaisesRegex(PostgresIngestionError, "RuntimeError"),
+        ):
+            preflight_postgres_collection(database_url, "project_collection")
+
+        diagnostic = "\n".join(captured.output)
+        self.assertIn("Traceback (most recent call last)", diagnostic)
+        self.assertIn("RuntimeError: connection failed", diagnostic)
+        self.assertNotIn("unit-secret", diagnostic)
+        self.assertIn("postgres:***@", diagnostic)
+
+    def test_persistence_uses_snapshot_vectors_and_confirms_database_rows(
+        self,
+    ) -> None:
+        artifact = self.artifact()
+        vector_text = "[" + ",".join(str(value) for value in artifact.vectors[0]) + "]"
+        rows = [
+            (
+                artifact.chunks[0].page_content,
+                artifact.chunks[0].metadata,
+                OUTPUT_DIMENSIONALITY,
+                vector_text,
+            )
+        ]
+        engine, connection = self.readonly_connection()
+        verification = MagicMock()
+        verification.all.return_value = rows
+        connection.execute.side_effect = [MagicMock(), verification]
+        store = MagicMock()
+        store._engine = None
+        embedding_function = MagicMock()
+        preflight_result = PostgresPreflightResult(
+            database="rag",
+            user="postgres",
+            cluster_identifier="cluster-id",
+            pgvector_version="0.8.7",
+            collection_exists=False,
+            collection_embedding_count=0,
+        )
+
+        with (
+            patch(
+                "src.ingest.preflight_postgres_collection",
+                return_value=preflight_result,
+            ) as preflight,
+            patch(
+                "langchain_postgres.vectorstores.PGVector.from_embeddings",
+                return_value=store,
+            ) as from_embeddings,
+            patch("sqlalchemy.create_engine", return_value=engine),
+        ):
+            result = persist_snapshot_to_postgres(
+                artifact,
+                database_url="postgresql+psycopg://safe-test-url",
+                collection_name="project_collection",
+                embedding_function=embedding_function,
+            )
+
+        preflight.assert_called_once_with(
+            "postgresql+psycopg://safe-test-url",
+            "project_collection",
+        )
+        self.assertEqual(result.collection_embedding_count, 1)
+        self.assertEqual(
+            from_embeddings.call_args.kwargs["text_embeddings"],
+            [(artifact.chunks[0].page_content, artifact.vectors[0])],
+        )
+        self.assertEqual(
+            from_embeddings.call_args.kwargs["metadatas"],
+            [artifact.chunks[0].metadata],
+        )
+        self.assertTrue(from_embeddings.call_args.kwargs["pre_delete_collection"])
+        self.assertFalse(from_embeddings.call_args.kwargs["create_extension"])
+        self.assertEqual(
+            from_embeddings.call_args.kwargs["embedding"],
+            embedding_function,
+        )
+        engine.dispose.assert_called_once_with()
+
+    def test_persistence_fails_confirmation_on_count_mismatch(self) -> None:
+        artifact = self.artifact()
+        engine, connection = self.readonly_connection()
+        verification = MagicMock()
+        verification.all.return_value = []
+        connection.execute.side_effect = [MagicMock(), verification]
+        store = MagicMock()
+        store._engine = None
+        preflight_result = PostgresPreflightResult(
+            database="rag",
+            user="postgres",
+            cluster_identifier="cluster-id",
+            pgvector_version="0.8.7",
+            collection_exists=False,
+            collection_embedding_count=0,
+        )
+
+        with (
+            patch(
+                "src.ingest.preflight_postgres_collection",
+                return_value=preflight_result,
+            ),
+            patch(
+                "langchain_postgres.vectorstores.PGVector.from_embeddings",
+                return_value=store,
+            ),
+            patch("sqlalchemy.create_engine", return_value=engine),
+            self.assertRaisesRegex(PostgresIngestionError, "quantidade persistida"),
+        ):
+            persist_snapshot_to_postgres(
+                artifact,
+                database_url="postgresql+psycopg://safe-test-url",
+                collection_name="project_collection",
+                embedding_function=MagicMock(),
+            )
+
+    def test_snapshot_configuration_requires_same_embedding_model(self) -> None:
+        artifact = self.artifact()
+        environment = {
+            "DATABASE_URL": "postgresql+psycopg://safe-test-url",
+            "PG_VECTOR_COLLECTION_NAME": "project_collection",
+            "GOOGLE_API_KEY": "unit-test-key",
+            "GOOGLE_EMBEDDING_MODEL": "different-model",
+        }
+        with (
+            patch("src.ingest.load_dotenv"),
+            patch.dict(os.environ, environment, clear=True),
+            self.assertRaisesRegex(PostgresIngestionError, "difere"),
+        ):
+            validate_snapshot_persistence_preconditions(artifact)
+
+    def test_snapshot_replacement_requires_interactive_approval(self) -> None:
+        artifact = self.artifact()
+        preflight_result = PostgresPreflightResult(
+            database="rag",
+            user="postgres",
+            cluster_identifier="cluster-id",
+            pgvector_version="0.8.7",
+            collection_exists=True,
+            collection_embedding_count=9,
+        )
+        with (
+            patch("src.ingest.load_embeddings_json", return_value=artifact),
+            patch(
+                "src.ingest.validate_snapshot_persistence_preconditions",
+                return_value=("postgresql+psycopg://safe-test-url", "project_collection"),
+            ),
+            patch(
+                "src.ingest.preflight_postgres_collection",
+                return_value=preflight_result,
+            ),
+            patch("src.ingest.persist_snapshot_to_postgres") as persist,
+            patch("sys.stdin.isatty", return_value=False),
+            redirect_stdout(StringIO()),
+            self.assertRaisesRegex(PostgresIngestionError, "terminal"),
+        ):
+            run_snapshot_persistence(Path("snapshot.json"))
+
+        persist.assert_not_called()
+
+    def test_snapshot_replacement_approves_only_after_showing_scope(self) -> None:
+        artifact = self.artifact()
+        preflight_result = PostgresPreflightResult(
+            database="rag",
+            user="postgres",
+            cluster_identifier="cluster-id",
+            pgvector_version="0.8.7",
+            collection_exists=True,
+            collection_embedding_count=9,
+        )
+        with (
+            patch("src.ingest.load_embeddings_json", return_value=artifact),
+            patch(
+                "src.ingest.validate_snapshot_persistence_preconditions",
+                return_value=("postgresql+psycopg://safe-test-url", "project_collection"),
+            ),
+            patch(
+                "src.ingest.preflight_postgres_collection",
+                return_value=preflight_result,
+            ),
+            patch(
+                "src.ingest.persist_snapshot_to_postgres",
+                return_value=preflight_result,
+            ) as persist,
+            patch("sys.stdin.isatty", return_value=True),
+            patch("builtins.input", side_effect=["?", "s"]),
+            redirect_stdout(StringIO()) as stdout,
+        ):
+            result = run_snapshot_persistence(Path("snapshot.json"))
+
+        self.assertIs(result, preflight_result)
+        persist.assert_called_once()
+        self.assertIn("9 embeddings atuais serão removidos", stdout.getvalue())
+        self.assertIn("Nenhuma outra collection ou volume", stdout.getvalue())
+        self.assertIn("Resposta inválida", stdout.getvalue())
+
+
 class SupervisedEmbeddingAdapterTests(unittest.TestCase):
     setUp = SupervisedSimulationTests.setUp
     preview = SupervisedSimulationTests.preview
@@ -1674,6 +1974,29 @@ class SupervisedEmbeddingAdapterTests(unittest.TestCase):
 
 
 class IngestCommandTests(unittest.TestCase):
+    def test_main_dispatches_explicit_snapshot_persistence_mode(self) -> None:
+        result = PostgresPreflightResult(
+            database="rag",
+            user="postgres",
+            cluster_identifier="cluster-id",
+            pgvector_version="0.8.7",
+            collection_exists=True,
+            collection_embedding_count=67,
+        )
+        stdout = StringIO()
+        with (
+            patch(
+                "src.ingest.run_snapshot_persistence",
+                return_value=result,
+            ) as persist,
+            redirect_stdout(stdout),
+        ):
+            main(["--persist-snapshot", "ingest/snapshot.json"])
+
+        persist.assert_called_once_with(Path("ingest/snapshot.json"))
+        self.assertIn("67 embeddings", stdout.getvalue())
+        self.assertIn("pgvector 0.8.7", stdout.getvalue())
+
     @patch(
         "src.ingest.inspect_pdf",
         side_effect=IngestionPreconditionError("Configure PDF_PATH."),

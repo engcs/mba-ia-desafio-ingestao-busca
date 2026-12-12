@@ -1,11 +1,13 @@
 import argparse
 import json
+import logging
 import math
 import os
 import re
 import sys
 import tempfile
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -26,6 +28,7 @@ DEFAULT_GOOGLE_EMBEDDING_TPM_LIMIT = 25_000
 GOOGLE_EMBEDDING_TPM_WINDOW_SECONDS = 60.0
 GOOGLE_EMBEDDING_TPM_SAFETY_SECONDS = 1.0
 GOOGLE_EMBEDDING_MAX_BATCH_SIZE = 100
+logger = logging.getLogger(__name__)
 
 REQUIRED_INGEST_ENV_VARS = (
     "PDF_PATH",
@@ -69,12 +72,26 @@ class EmbeddingArtifactError(ValueError):
     """Falha ao validar ou gravar o artefato local de embeddings."""
 
 
+class PostgresIngestionError(RuntimeError):
+    """Falha na validação, persistência ou confirmação no PostgreSQL."""
+
+
 @dataclass(frozen=True)
 class EmbeddingArtifact:
     source_pdf: str
     embedding: dict[str, object]
     chunks: list[Document]
     vectors: list[list[float]]
+
+
+@dataclass(frozen=True)
+class PostgresPreflightResult:
+    database: str
+    user: str
+    cluster_identifier: str
+    pgvector_version: str
+    collection_exists: bool
+    collection_embedding_count: int
 
 
 @dataclass(frozen=True)
@@ -124,6 +141,31 @@ class PDFIngestionResult:
     pages_with_text: list[Document]
     chunks: list[Document]
     markdown_path: Path
+
+
+def _log_postgres_failure(
+    operation: str,
+    error: Exception,
+    database_url: str,
+) -> None:
+    """Registra traceback PostgreSQL completo sem incluir a URL local."""
+    diagnostic = "".join(traceback.format_exception(error))
+    try:
+        from sqlalchemy.engine import make_url
+
+        safe_url = make_url(database_url).render_as_string(hide_password=True)
+        diagnostic = diagnostic.replace(database_url, safe_url)
+    except Exception:
+        diagnostic = diagnostic.replace(
+            database_url,
+            "[DATABASE_URL REDACTED]",
+        )
+    logger.error(
+        "Falha PostgreSQL durante %s; diagnóstico completo "
+        "(credenciais redigidas):\n%s",
+        operation,
+        diagnostic,
+    )
 
 
 def validate_ingest_preconditions() -> Path:
@@ -850,6 +892,354 @@ def load_embeddings_json(artifact_path: Path) -> EmbeddingArtifact:
     )
 
 
+def preflight_postgres_collection(
+    database_url: str,
+    collection_name: str,
+) -> PostgresPreflightResult:
+    """Inspeciona banco e collection em transação estritamente somente leitura."""
+    from sqlalchemy import create_engine, text
+
+    if not database_url.strip() or not collection_name.strip():
+        raise PostgresIngestionError(
+            "Configure DATABASE_URL e PG_VECTOR_COLLECTION_NAME."
+        )
+
+    engine = None
+    try:
+        engine = create_engine(
+            database_url,
+            connect_args={"connect_timeout": 5},
+        )
+        with engine.connect() as connection:
+            with connection.begin():
+                connection.execute(text("SET TRANSACTION READ ONLY"))
+                database, user, cluster_identifier = connection.execute(
+                    text(
+                        "SELECT current_database(), current_user, "
+                        "system_identifier::text FROM pg_control_system()"
+                    )
+                ).one()
+                if database != "rag":
+                    raise PostgresIngestionError(
+                        "A URL configurada não aponta para o banco do projeto."
+                    )
+
+                pgvector_version = connection.execute(
+                    text(
+                        "SELECT extversion FROM pg_extension "
+                        "WHERE extname = 'vector'"
+                    )
+                ).scalar_one_or_none()
+                if pgvector_version is None:
+                    raise PostgresIngestionError(
+                        "A extensão pgvector não está instalada no banco."
+                    )
+
+                collection_table, embedding_table = connection.execute(
+                    text(
+                        "SELECT to_regclass('public.langchain_pg_collection'), "
+                        "to_regclass('public.langchain_pg_embedding')"
+                    )
+                ).one()
+                if (collection_table is None) != (embedding_table is None):
+                    raise PostgresIngestionError(
+                        "O schema PGVector está incompleto; persistência bloqueada."
+                    )
+                if collection_table is None:
+                    return PostgresPreflightResult(
+                        database=database,
+                        user=user,
+                        cluster_identifier=cluster_identifier,
+                        pgvector_version=pgvector_version,
+                        collection_exists=False,
+                        collection_embedding_count=0,
+                    )
+
+                vector_type, metadata_type = connection.execute(
+                    text(
+                        "SELECT "
+                        "(SELECT format_type(a.atttypid, a.atttypmod) "
+                        "FROM pg_attribute a "
+                        "WHERE a.attrelid = 'public.langchain_pg_embedding'::regclass "
+                        "AND a.attname = 'embedding' AND NOT a.attisdropped), "
+                        "(SELECT format_type(a.atttypid, a.atttypmod) "
+                        "FROM pg_attribute a "
+                        "WHERE a.attrelid = 'public.langchain_pg_embedding'::regclass "
+                        "AND a.attname = 'cmetadata' AND NOT a.attisdropped)"
+                    )
+                ).one()
+                if vector_type != "vector(1536)" or metadata_type != "jsonb":
+                    raise PostgresIngestionError(
+                        "O schema PGVector não corresponde ao contrato "
+                        "vector(1536)/jsonb."
+                    )
+
+                collection_ids = connection.execute(
+                    text(
+                        "SELECT uuid::text FROM public.langchain_pg_collection "
+                        "WHERE name = :collection_name"
+                    ),
+                    {"collection_name": collection_name},
+                ).scalars().all()
+                if len(collection_ids) > 1:
+                    raise PostgresIngestionError(
+                        "O nome da collection não é único no schema esperado."
+                    )
+                if not collection_ids:
+                    return PostgresPreflightResult(
+                        database=database,
+                        user=user,
+                        cluster_identifier=cluster_identifier,
+                        pgvector_version=pgvector_version,
+                        collection_exists=False,
+                        collection_embedding_count=0,
+                    )
+                count = connection.execute(
+                    text(
+                        "SELECT count(*) FROM public.langchain_pg_embedding "
+                        "WHERE collection_id = CAST(:collection_id AS uuid)"
+                    ),
+                    {"collection_id": collection_ids[0]},
+                ).scalar_one()
+                return PostgresPreflightResult(
+                    database=database,
+                    user=user,
+                    cluster_identifier=cluster_identifier,
+                    pgvector_version=pgvector_version,
+                    collection_exists=True,
+                    collection_embedding_count=count,
+                )
+    except PostgresIngestionError:
+        raise
+    except Exception as error:
+        _log_postgres_failure("pré-verificação da collection", error, database_url)
+        raise PostgresIngestionError(
+            "Falha na pré-verificação PostgreSQL "
+            f"({type(error).__name__}); nenhuma collection foi alterada."
+        ) from None
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+def persist_snapshot_to_postgres(
+    artifact: EmbeddingArtifact,
+    *,
+    database_url: str,
+    collection_name: str,
+    embedding_function: Embeddings | None = None,
+) -> PostgresPreflightResult:
+    """Substitui a collection configurada pelos dados do snapshot validado."""
+    if __package__:
+        from .embeddings import OUTPUT_DIMENSIONALITY, GeminiEmbeddings
+    else:
+        from embeddings import OUTPUT_DIMENSIONALITY, GeminiEmbeddings
+
+    from langchain_postgres.vectorstores import DistanceStrategy, PGVector
+    from sqlalchemy import create_engine, text
+
+    if not collection_name.strip():
+        raise PostgresIngestionError(
+            "PG_VECTOR_COLLECTION_NAME precisa identificar a collection do projeto."
+        )
+    if artifact.embedding.get("dimension") != OUTPUT_DIMENSIONALITY:
+        raise PostgresIngestionError(
+            "A dimensão do snapshot não corresponde ao contrato vetorial."
+        )
+
+    before = preflight_postgres_collection(database_url, collection_name)
+    active_embeddings = embedding_function or GeminiEmbeddings(
+        model=str(artifact.embedding["model"])
+    )
+    store = None
+    try:
+        text_embeddings = [
+            (document.page_content, vector)
+            for document, vector in zip(
+                artifact.chunks,
+                artifact.vectors,
+                strict=True,
+            )
+        ]
+        store = PGVector.from_embeddings(
+            text_embeddings=text_embeddings,
+            embedding=active_embeddings,
+            metadatas=[dict(document.metadata) for document in artifact.chunks],
+            collection_name=collection_name,
+            distance_strategy=DistanceStrategy.COSINE,
+            pre_delete_collection=True,
+            connection=database_url,
+            embedding_length=OUTPUT_DIMENSIONALITY,
+            create_extension=False,
+            use_jsonb=True,
+        )
+
+        engine = create_engine(
+            database_url,
+            connect_args={"connect_timeout": 5},
+        )
+        try:
+            with engine.connect() as connection:
+                with connection.begin():
+                    connection.execute(text("SET TRANSACTION READ ONLY"))
+                    rows = connection.execute(
+                        text(
+                            "SELECT e.document, e.cmetadata, "
+                            "vector_dims(e.embedding), e.embedding::text "
+                            "FROM public.langchain_pg_embedding e "
+                            "JOIN public.langchain_pg_collection c "
+                            "ON c.uuid = e.collection_id "
+                            "WHERE c.name = :collection_name "
+                            "ORDER BY (e.cmetadata->>'chunk_index')::integer"
+                        ),
+                        {"collection_name": collection_name},
+                    ).all()
+        finally:
+            engine.dispose()
+
+        if len(rows) != len(artifact.chunks):
+            raise PostgresIngestionError(
+                "A quantidade persistida diverge do snapshot: "
+                f"esperados {len(artifact.chunks)}, encontrados {len(rows)}."
+            )
+        for index, (row, document, expected_vector) in enumerate(
+            zip(rows, artifact.chunks, artifact.vectors, strict=True)
+        ):
+            if (
+                row[0] != document.page_content
+                or row[1] != document.metadata
+                or row[2] != OUTPUT_DIMENSIONALITY
+            ):
+                raise PostgresIngestionError(
+                    f"A verificação da persistência divergiu no chunk {index}."
+                )
+            try:
+                stored_vector = [
+                    float(value)
+                    for value in row[3].strip("[]").split(",")
+                ]
+            except (AttributeError, TypeError, ValueError):
+                raise PostgresIngestionError(
+                    f"O vetor persistido do chunk {index} não pôde ser lido."
+                ) from None
+            if len(stored_vector) != len(expected_vector) or any(
+                not math.isclose(
+                    actual,
+                    expected,
+                    rel_tol=0.0,
+                    abs_tol=1e-6,
+                )
+                for actual, expected in zip(
+                    stored_vector,
+                    expected_vector,
+                    strict=True,
+                )
+            ):
+                raise PostgresIngestionError(
+                    f"O vetor persistido divergiu do snapshot no chunk {index}."
+                )
+
+        return PostgresPreflightResult(
+            database=before.database,
+            user=before.user,
+            cluster_identifier=before.cluster_identifier,
+            pgvector_version=before.pgvector_version,
+            collection_exists=True,
+            collection_embedding_count=len(rows),
+        )
+    except PostgresIngestionError:
+        raise
+    except Exception as error:
+        _log_postgres_failure("persistência do snapshot", error, database_url)
+        raise PostgresIngestionError(
+            "Falha ao substituir ou confirmar a collection configurada "
+            f"({type(error).__name__}). A exclusão e a carga não são atômicas."
+        ) from None
+    finally:
+        if store is not None and getattr(store, "_engine", None) is not None:
+            store._engine.dispose()
+
+
+def validate_snapshot_persistence_preconditions(
+    artifact: EmbeddingArtifact,
+) -> tuple[str, str]:
+    """Valida configuração local sem expor valores de credenciais."""
+    load_dotenv()
+    required = (
+        "DATABASE_URL",
+        "PG_VECTOR_COLLECTION_NAME",
+        "GOOGLE_API_KEY",
+        "GOOGLE_EMBEDDING_MODEL",
+    )
+    missing = [name for name in required if not (os.getenv(name) or "").strip()]
+    if missing:
+        raise PostgresIngestionError(
+            "Configure as variáveis necessárias: " + ", ".join(missing) + "."
+        )
+    configured_model = os.environ["GOOGLE_EMBEDDING_MODEL"].strip()
+    if configured_model != artifact.embedding.get("model"):
+        raise PostgresIngestionError(
+            "O modelo configurado difere do modelo gravado no snapshot."
+        )
+    return (
+        os.environ["DATABASE_URL"].strip(),
+        os.environ["PG_VECTOR_COLLECTION_NAME"].strip(),
+    )
+
+
+def run_snapshot_persistence(artifact_path: Path) -> PostgresPreflightResult:
+    """Mostra o alcance, confirma a substituição e persiste o snapshot."""
+    artifact = load_embeddings_json(artifact_path)
+    database_url, collection_name = validate_snapshot_persistence_preconditions(
+        artifact
+    )
+    before = preflight_postgres_collection(database_url, collection_name)
+    print(
+        f"Destino validado: banco {before.database}, "
+        f"cluster {before.cluster_identifier}, pgvector "
+        f"{before.pgvector_version}."
+    )
+    if before.collection_exists:
+        print(
+            "A collection configurada será substituída integralmente; "
+            f"seus {before.collection_embedding_count} embeddings atuais "
+            "serão removidos."
+        )
+    else:
+        print("A collection configurada ainda não existe.")
+    print(
+        f"O snapshot contém {len(artifact.chunks)} chunks. "
+        "Nenhuma outra collection ou volume será alterado."
+    )
+    if not sys.stdin.isatty():
+        raise PostgresIngestionError(
+            "A substituição da collection exige confirmação em terminal."
+        )
+    while True:
+        try:
+            answer = input(
+                "Confirma substituir somente a collection configurada? [S/N] "
+            )
+        except (EOFError, KeyboardInterrupt):
+            raise PostgresIngestionError(
+                "Confirmação cancelada ou ausente; nenhuma collection foi alterada."
+            ) from None
+        response = answer.strip().casefold()
+        if response == "n":
+            raise PostgresIngestionError(
+                "Substituição recusada; nenhuma collection foi alterada."
+            )
+        if response == "s":
+            break
+        print("Resposta inválida; informe S ou N.")
+
+    return persist_snapshot_to_postgres(
+        artifact,
+        database_url=database_url,
+        collection_name=collection_name,
+    )
+
+
 def preview_pdf_chunks() -> PDFChunkPreviewResult:
     """Gera e valida chunks localmente, sem embeddings ou persistência."""
     inspection = inspect_pdf()
@@ -1183,7 +1573,29 @@ def main(argv: Sequence[str] | None = None) -> None:
             "não persiste no PostgreSQL"
         ),
     )
+    mode.add_argument(
+        "--persist-snapshot",
+        type=Path,
+        metavar="JSON",
+        help=(
+            "valida um snapshot JSON explícito e pede confirmação para "
+            "substituir somente a collection configurada"
+        ),
+    )
     arguments = parser.parse_args(argv)
+    if arguments.persist_snapshot is not None:
+        try:
+            result = run_snapshot_persistence(arguments.persist_snapshot)
+        except (EmbeddingArtifactError, PostgresIngestionError) as error:
+            print(f"Carga do snapshot interrompida: {error}", file=sys.stderr)
+            raise SystemExit(1) from None
+        print(
+            "Snapshot persistido e confirmado: "
+            f"{result.collection_embedding_count} embeddings em "
+            f"{result.database} (pgvector {result.pgvector_version})."
+        )
+        return
+
     uses_chunk_preview = (
         arguments.preview_chunks
         or arguments.simulate_supervised
