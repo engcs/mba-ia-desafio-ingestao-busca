@@ -8,6 +8,11 @@ from unittest.mock import MagicMock, patch
 
 from langchain_core.documents import Document
 
+from src.embeddings import (
+    DOCUMENT_TASK_TYPE,
+    OUTPUT_DIMENSIONALITY,
+    GeminiEmbeddings,
+)
 from src.ingest import (
     IngestionPreconditionError,
     MarkdownExportError,
@@ -21,8 +26,10 @@ from src.ingest import (
     PDFLoadError,
     PDFPageLoadResult,
     REQUIRED_INGEST_ENV_VARS,
+    SupervisedSimulationError,
     chunk_pdf_pages,
     chunk_pdf_pages_with_spans,
+    embed_approved_chunks,
     export_chunks_markdown,
     export_pages_markdown,
     inspect_pdf,
@@ -32,6 +39,7 @@ from src.ingest import (
     preview_pdf_chunks,
     render_chunks_markdown,
     render_pages_markdown,
+    run_supervised_simulation,
     validate_ingest_preconditions,
     validate_inspection_preconditions,
     validate_pdf_chunk_spans,
@@ -745,6 +753,253 @@ class PDFChunkPreviewTests(unittest.TestCase):
             Path(directory) / "sample.chunks.md",
         )
         self.assertEqual(result.validation.chunks_by_page, {0: 2, 1: 2})
+
+
+class SupervisedSimulationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.pages = [
+            Document(
+                page_content="Primeiro texto.",
+                metadata={"source": "sample.pdf", "page": 0},
+            ),
+            Document(
+                page_content="Segundo texto.",
+                metadata={"source": "sample.pdf", "page": 1},
+            ),
+        ]
+        self.inspection = PDFInspectionResult(
+            pdf_path=Path("sample.pdf"),
+            total_pages=2,
+            pages_with_text=self.pages,
+            empty_page_numbers=[],
+            markdown_path=Path("sample.md"),
+        )
+
+    def preview(self, directory: str) -> PDFChunkPreviewResult:
+        with (
+            patch("src.ingest.MARKDOWN_OUTPUT_DIR", Path(directory)),
+            patch("src.ingest.inspect_pdf", return_value=self.inspection),
+        ):
+            return preview_pdf_chunks()
+
+    def test_approval_sends_exact_preview_texts_in_order(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="S"),
+                patch(
+                    "src.ingest.simulate_document_embeddings",
+                    return_value=[[1.0], [2.0]],
+                ) as provider,
+                patch("src.ingest.chunk_pdf_pages_with_spans") as split,
+            ):
+                count = run_supervised_simulation(preview)
+
+        self.assertEqual(count, 2)
+        provider.assert_called_once_with(["Primeiro texto.", "Segundo texto."])
+        split.assert_not_called()
+
+    def test_refusal_missing_confirmation_and_interrupt_block_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            for answer in ("N", EOFError(), KeyboardInterrupt()):
+                with self.subTest(answer=repr(answer)):
+                    with (
+                        patch("sys.stdin.isatty", return_value=True),
+                        patch("builtins.input") as prompt,
+                        patch("src.ingest.simulate_document_embeddings") as provider,
+                    ):
+                        if isinstance(answer, BaseException):
+                            prompt.side_effect = answer
+                        else:
+                            prompt.return_value = answer
+                        with self.assertRaises(SupervisedSimulationError):
+                            run_supervised_simulation(preview)
+                        provider.assert_not_called()
+
+    def test_noninteractive_execution_blocks_prompt_and_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            with (
+                patch("sys.stdin.isatty", return_value=False),
+                patch("builtins.input") as prompt,
+                patch("src.ingest.simulate_document_embeddings") as provider,
+            ):
+                with self.assertRaisesRegex(SupervisedSimulationError, "interativo"):
+                    run_supervised_simulation(preview)
+                prompt.assert_not_called()
+                provider.assert_not_called()
+
+    def test_invalid_input_reprompts_before_provider_call(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            output = StringIO()
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", side_effect=["A", "", "s"]) as prompt,
+                patch(
+                    "src.ingest.simulate_document_embeddings",
+                    return_value=[[1.0], [2.0]],
+                ) as provider,
+                redirect_stdout(output),
+            ):
+                self.assertEqual(run_supervised_simulation(preview), 2)
+            self.assertEqual(prompt.call_count, 3)
+            self.assertEqual(output.getvalue().count("Resposta inválida"), 2)
+            provider.assert_called_once_with(["Primeiro texto.", "Segundo texto."])
+
+    def test_invalid_input_then_refusal_never_calls_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", side_effect=["A", "n"]) as prompt,
+                patch("src.ingest.simulate_document_embeddings") as provider,
+                redirect_stdout(StringIO()) as output,
+            ):
+                with self.assertRaisesRegex(
+                    SupervisedSimulationError,
+                    "não aprovados",
+                ):
+                    run_supervised_simulation(preview)
+                self.assertIn("Resposta inválida", output.getvalue())
+                self.assertEqual(prompt.call_count, 2)
+                provider.assert_not_called()
+
+    def test_provider_failure_and_wrong_count_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            for result in (RuntimeError("private text"), [[1.0]]):
+                with self.subTest(result=repr(result)):
+                    with (
+                        patch("sys.stdin.isatty", return_value=True),
+                        patch("builtins.input", return_value="s"),
+                        patch("src.ingest.simulate_document_embeddings") as provider,
+                    ):
+                        if isinstance(result, Exception):
+                            provider.side_effect = result
+                        else:
+                            provider.return_value = result
+                        with self.assertRaises(SupervisedSimulationError) as raised:
+                            run_supervised_simulation(preview)
+                        self.assertNotIn("private text", str(raised.exception))
+
+    def test_command_shows_reports_then_runs_simulation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            output = StringIO()
+
+            def approve(_: str) -> str:
+                self.assertIn("Markdown da extração validado:", output.getvalue())
+                self.assertIn("Prévia integral dos chunks:", output.getvalue())
+                return "s"
+
+            with (
+                patch("src.ingest.preview_pdf_chunks", return_value=preview),
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", side_effect=approve),
+                redirect_stdout(output),
+            ):
+                main(["--simulate-supervised"])
+
+        self.assertIn("2 vetores fictícios em memória", output.getvalue())
+        self.assertIn("nenhum embedding real ou dado persistido", output.getvalue())
+
+
+class SupervisedEmbeddingAdapterTests(unittest.TestCase):
+    setUp = SupervisedSimulationTests.setUp
+    preview = SupervisedSimulationTests.preview
+
+    def test_approved_chunks_reach_adapter_in_order_and_return_normalized_vectors(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            client = MagicMock()
+            client.embed_documents.return_value = [
+                [3.0, 4.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 2),
+                [0.0, 5.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 2),
+            ]
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="s"),
+                patch("src.embeddings.load_dotenv") as dotenv,
+                patch(
+                    "src.embeddings.GoogleGenerativeAIEmbeddings",
+                    return_value=client,
+                ) as google_client,
+                patch("src.ingest.chunk_pdf_pages_with_spans") as split,
+            ):
+                vectors = embed_approved_chunks(
+                    preview,
+                    lambda: GeminiEmbeddings(model="unit-test-model"),
+                )
+
+        dotenv.assert_called_once_with()
+        google_client.assert_called_once_with(model="unit-test-model", task_type=None)
+        client.embed_documents.assert_called_once_with(
+            ["Primeiro texto.", "Segundo texto."],
+            task_type=DOCUMENT_TASK_TYPE,
+            output_dimensionality=OUTPUT_DIMENSIONALITY,
+        )
+        split.assert_not_called()
+        self.assertEqual(len(vectors), 2)
+        self.assertEqual(vectors[0][:2], [0.6, 0.8])
+        self.assertEqual(vectors[1][:2], [0.0, 1.0])
+        self.assertTrue(
+            all(len(vector) == OUTPUT_DIMENSIONALITY for vector in vectors)
+        )
+
+    def test_refusal_or_cancel_does_not_create_adapter(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            for answer in ("n", EOFError(), KeyboardInterrupt()):
+                with self.subTest(answer=repr(answer)):
+                    factory = MagicMock()
+                    with (
+                        patch("sys.stdin.isatty", return_value=True),
+                        patch("builtins.input") as prompt,
+                    ):
+                        if isinstance(answer, BaseException):
+                            prompt.side_effect = answer
+                        else:
+                            prompt.return_value = answer
+                        with self.assertRaises(SupervisedSimulationError):
+                            embed_approved_chunks(preview, factory)
+                    factory.assert_not_called()
+
+    def test_adapter_failures_are_sanitized_and_do_not_return_vectors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            for response in (
+                RuntimeError("private text"),
+                [[1.0] * OUTPUT_DIMENSIONALITY],
+                [[1.0], [1.0]],
+            ):
+                with self.subTest(response=repr(response)[:40]):
+                    client = MagicMock()
+                    if isinstance(response, Exception):
+                        client.embed_documents.side_effect = response
+                    else:
+                        client.embed_documents.return_value = response
+                    with (
+                        patch("sys.stdin.isatty", return_value=True),
+                        patch("builtins.input", return_value="s"),
+                        patch("src.embeddings.load_dotenv"),
+                        patch(
+                            "src.embeddings.GoogleGenerativeAIEmbeddings",
+                            return_value=client,
+                        ),
+                    ):
+                        with self.assertRaises(
+                            SupervisedSimulationError
+                        ) as raised:
+                            embed_approved_chunks(
+                                preview,
+                                lambda: GeminiEmbeddings(model="unit-test-model"),
+                            )
+                    self.assertNotIn("private text", str(raised.exception))
 
 
 class IngestCommandTests(unittest.TestCase):

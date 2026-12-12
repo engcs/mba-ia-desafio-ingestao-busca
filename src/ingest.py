@@ -9,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 CHUNK_SIZE = 1000
@@ -42,6 +43,10 @@ class PDFChunkValidationError(ValueError):
 
 class MarkdownExportError(ValueError):
     """Falha ao gerar ou salvar o Markdown da extração."""
+
+
+class SupervisedSimulationError(ValueError):
+    """Simulação interrompida ou resultado simulado inválido."""
 
 
 @dataclass(frozen=True)
@@ -594,11 +599,71 @@ def inspect_pdf() -> PDFInspectionResult:
     )
 
 
+def simulate_document_embeddings(texts: list[str]) -> list[list[float]]:
+    """Retorna vetores fictícios, sem significado semântico ou serviços externos."""
+    return [[1.0, 0.0] for _ in texts]
+
+
+def _approve_supervised_chunks() -> None:
+    """Solicita confirmação antes de criar ou chamar qualquer provedor."""
+    if not sys.stdin.isatty():
+        raise SupervisedSimulationError("É necessário um terminal interativo.")
+    while True:
+        try:
+            answer = input("Aprovar os chunks para a simulação? [S/N]: ")
+        except (EOFError, KeyboardInterrupt):
+            raise SupervisedSimulationError(
+                "Confirmação cancelada ou ausente."
+            ) from None
+        response = answer.strip().casefold()
+        if response == "n":
+            raise SupervisedSimulationError("Chunks não aprovados.")
+        if response == "s":
+            break
+        print("Resposta inválida; informe S ou N.")
+
+
+def embed_approved_chunks(
+    preview: PDFChunkPreviewResult,
+    provider_factory: Callable[[], Embeddings],
+) -> list[list[float]]:
+    """Gera vetores em memória após aprovação, usando os chunks da prévia."""
+    _approve_supervised_chunks()
+    texts = [span.document.page_content for span in preview.chunks]
+    try:
+        vectors = provider_factory().embed_documents(texts)
+    except Exception as error:
+        raise SupervisedSimulationError(
+            f"Falha ao gerar embeddings ({type(error).__name__})."
+        ) from None
+    if len(vectors) != len(texts):
+        raise SupervisedSimulationError(
+            "Quantidade de vetores diferente da quantidade de chunks."
+        )
+    return vectors
+
+
+class _SimulatedEmbeddings(Embeddings):
+    """Provedor de diagnóstico sem rede nem significado semântico."""
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return simulate_document_embeddings(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        raise NotImplementedError("A simulação não realiza consultas.")
+
+
+def run_supervised_simulation(preview: PDFChunkPreviewResult) -> int:
+    """Executa o fluxo aprovado usando somente o provedor fictício."""
+    return len(embed_approved_chunks(preview, _SimulatedEmbeddings))
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Inspeciona a extração ou a divisão local do PDF."
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--preview-chunks",
         action="store_true",
         help=(
@@ -606,16 +671,25 @@ def main(argv: Sequence[str] | None = None) -> None:
             "ingest/<pdf>.chunks.md"
         ),
     )
+    mode.add_argument(
+        "--simulate-supervised",
+        action="store_true",
+        help="solicita aprovação e simula embeddings localmente, sem rede ou banco",
+    )
     arguments = parser.parse_args(argv)
 
     try:
         result = (
             preview_pdf_chunks()
-            if arguments.preview_chunks
+            if arguments.preview_chunks or arguments.simulate_supervised
             else inspect_pdf()
         )
     except IngestionPreconditionError as error:
-        operation = "prévia dos chunks" if arguments.preview_chunks else "inspeção"
+        operation = (
+            "prévia dos chunks"
+            if arguments.preview_chunks or arguments.simulate_supervised
+            else "inspeção"
+        )
         print(
             f"Pré-condições da {operation} não atendidas: {error}",
             file=sys.stderr,
@@ -662,10 +736,25 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"máximo {result.validation.max_characters} caracteres."
         )
         print(f"Prévia integral dos chunks: {result.markdown_path}")
-        print(
-            "Prévia local concluída; embeddings e persistência "
-            "não foram executados."
-        )
+        if arguments.simulate_supervised:
+            print(
+                "Simulação local: revise os relatórios antes de aprovar. "
+                "Nenhum texto será enviado ao Gemini ou ao banco."
+            )
+            try:
+                count = run_supervised_simulation(result)
+            except SupervisedSimulationError as error:
+                print(f"Simulação interrompida: {error}", file=sys.stderr)
+                raise SystemExit(1) from None
+            print(
+                f"Simulação concluída: {count} vetores fictícios em memória; "
+                "nenhum embedding real ou dado persistido."
+            )
+        else:
+            print(
+                "Prévia local concluída; embeddings e persistência "
+                "não foram executados."
+            )
     else:
         print(
             "Modo de inspeção concluído; chunking, embeddings e persistência "
