@@ -580,6 +580,7 @@ dependencies = [
     { name = "langchain-text-splitters" },
     { name = "pypdf" },
     { name = "python-dotenv" },
+    { name = "sqlalchemy" },
 ]
 
 [package.metadata]
@@ -592,6 +593,7 @@ requires-dist = [
     { name = "langchain-text-splitters", specifier = "==0.3.9" },
     { name = "pypdf", specifier = "==6.0.0" },
     { name = "python-dotenv", specifier = "==1.1.1" },
+    { name = "sqlalchemy", specifier = "==2.0.43" },
 ]
 
 [[package]]
