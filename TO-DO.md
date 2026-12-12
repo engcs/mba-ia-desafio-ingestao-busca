@@ -28,9 +28,9 @@ O [contrato dos modos de ingestão](docs/contratos/operacao.md#modos-de-execuç�
 
 1. [x] **Modo de inspeção:** exige somente `PDF_PATH`; valida leitura, ordem e páginas vazias; gera Markdown e compara seus bytes com a extração desta execução. Informa contagens e caminho, depois encerra antes do chunking, embeddings ou banco. Coberto por testes, inclusive falhas e artefato divergente.
    - [x] **Prévia local dos chunks:** `uv run --locked python src/ingest.py --preview-chunks` reutiliza a inspeção e salva `ingest/<nome>.chunks.md` com texto integral, página, índice, intervalos e overlap observado. Valida limites, ordem, metadados, correspondência dos offsets com a página e cobertura de todo o conteúdo não branco. Não chama serviços externos; cobertura sintética e PDF real foram validados.
-2. [ ] **Modo supervisionado:** reutilizar inspeção e prévia, apresentar ambos os artefatos e exigir aprovação explícita após validar e revisar os chunks, mas antes de embeddings ou banco. Após a aprovação, continuar com a mesma lista de chunks validada. Testar aprovação, reprovação, cancelamento e ausência de interação; nos três últimos casos, comprovar que não houve chamada de embeddings nem alteração da collection. Validar o fluxo integrado quando embeddings e pgVector estiverem disponíveis.
+2. [ ] **Modo supervisionado completo:** reutilizar inspeção e prévia, apresentar ambos os artefatos e exigir aprovação explícita após validar e revisar os chunks. Após a aprovação, continuar com a mesma lista de chunks validada, gerar todos os embeddings e só então persistir via pgVector. A geração em memória está implementada; a persistência e a validação integrada ainda estão pendentes.
    - [x] **Simulação local:** `--simulate-supervised` solicita aprovação em terminal e encaminha os textos da prévia validada, na mesma ordem, a um provedor fictício em memória. Recusa, cancelamento e execução não interativa impedem a chamada. Não usa Gemini nem banco; não substitui a validação do modo completo.
-   - [x] **Adaptador com cliente simulado:** testar a aprovação e o encaminhamento dos chunks ao `GeminiEmbeddings` com cliente Google simulado, incluindo ordem, dimensão, normalização e falhas, sem rede ou banco. A integração real na CLI e o limite de tokens permanecem pendentes.
+   - [x] **Modo supervisionado em memória:** `--supervised` exige PDF e configurações Gemini, solicita aprovação antes de criar o adaptador, envia os mesmos chunks na ordem original e mantém vetores em memória. Testes com provedor simulado cobrem aprovação, recusa, ordem, dimensões, normalização e falhas; não houve chamada real nem acesso ao banco. A revisão não conta tokens.
 3. [ ] **Modo automático:** somente após validar o supervisionado, oferecer execução não interativa por seleção explícita. A geração dos relatórios poderá ser configurável; suas validações continuarão obrigatórias. Qualquer falha obrigatória bloqueará embeddings e persistência.
 
 Os itens de integração abaixo continuam necessários ao fluxo completo, mas não bloqueiam a inspeção nem a prévia local dos chunks.
@@ -45,7 +45,8 @@ Os itens de integração abaixo continuam necessários ao fluxo completo, mas n�
 - [x] Gerar Markdown textual por página em `ingest/`, sem interpretar tabelas nem sobrescrever arquivo divergente; a extração local de 34 páginas foi conferida e a suíte passou com 45 testes.
 - [x] Revisar humanamente o relatório integral dos chunks do PDF real; revisão aprovada pelo responsável. A validação automática cobre estrutura e cobertura de texto, não qualidade semântica.
 - [ ] Decidir se títulos de página e sintaxe Markdown devem integrar o texto dos futuros embeddings; os chunks atuais ainda usam o texto extraído diretamente.
-- [ ] Gerar embeddings válidos e substituir o conteúdo da collection dedicada via PGVector.
+- [x] Gerar e validar embeddings em memória após aprovação no modo supervisionado.
+- [ ] Persistir embeddings e chunks e substituir o conteúdo da collection dedicada via PGVector.
 - [ ] Tratar e reportar falhas sem indicar sucesso quando a geração de embeddings ou a persistência falhar; manter explícito que a substituição da collection não é atômica.
 
 **Hipóteses de evolução, sem bloquear o MVP:** avaliar cada ideia separadamente e adotá-la só se resolver um problema observado.

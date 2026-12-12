@@ -195,7 +195,7 @@ Crie o arquivo local a partir do template:
 Copy-Item .env.example .env
 ```
 
-O modo de inspeção atual exige somente `PDF_PATH`, que pode ser definido no ambiente ou no `.env`. Não exige chave Gemini nem configuração ou execução do PostgreSQL. Os valores `GOOGLE_API_KEY`, `GOOGLE_LLM_MODEL`, `GOOGLE_EMBEDDING_MODEL`, a URL do banco e o nome da collection serão necessários quando os modos de ingestão e chat correspondentes forem implementados. Não versione o `.env` nem compartilhe chaves de API. O `.gitignore` já exclui esse arquivo.
+O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser definido no ambiente ou no `.env`; não chamam Gemini nem acessam PostgreSQL. O modo `--supervised` também exige `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, mas não exige configuração do banco: só envia os chunks ao Gemini depois da aprovação e mantém os vetores em memória. A URL do banco e o nome da collection serão necessários para a futura etapa de persistência. `GOOGLE_LLM_MODEL` será necessário para o chat. Não versione o `.env` nem compartilhe chaves de API. O `.gitignore` já exclui esse arquivo.
 
 `GOOGLE_EMBEDDING_MODEL` já é carregada pelo adaptador compartilhado. A configuração `GOOGLE_LLM_MODEL` ainda deverá ser carregada e usada quando o chat for implementado.
 
@@ -223,7 +223,7 @@ O modo de inspeção atual exige somente `PDF_PATH`, que pode ser definido no am
 
    O relatório repete o texto do PDF e as áreas de overlap. Revise o conteúdo antes de versioná-lo. O cabeçalho e os metadados de apresentação não fazem parte do texto destinado aos embeddings.
 
-   Para experimentar a aprovação supervisionada sem rede ou banco:
+   Para exercitar a aprovação sem rede ou banco, use a simulação:
 
    ```console
    uv run --locked python src/ingest.py --simulate-supervised
@@ -231,7 +231,17 @@ O modo de inspeção atual exige somente `PDF_PATH`, que pode ser definido no am
 
    O comando apresenta os caminhos dos dois relatórios e solicita confirmação `[S/N]` em terminal interativo. Ao responder `S` (ou `s`), entrega os textos dos mesmos chunks validados a um provedor fictício local, que retorna vetores sem significado semântico apenas em memória. `N` ou `n` recusa e interrompe a simulação; outras respostas são informadas como inválidas e a pergunta é repetida. Cancelamento ou execução não interativa também interrompem a simulação. Nenhum embedding Gemini é gerado e nada é salvo no banco. Com pip e o ambiente ativado, use `python src/ingest.py --simulate-supervised`.
 
-   Separadamente, testes automatizados exercitam o fluxo de aprovação com o adaptador `GeminiEmbeddings` e o cliente Google simulado. Verificam ordem dos textos, parâmetros, vetores normalizados e interrupções, sem chamadas externas. Esse caminho ainda não está disponível no CLI para embeddings reais; o limite por tokens continua pendente antes da integração real.
+   Para gerar embeddings reais em memória, execute o modo supervisionado:
+
+   ```console
+   uv run --locked python src/ingest.py --supervised
+   ```
+
+   O comando valida o PDF e as configurações do Gemini, gera a prévia e exige revisão humana em terminal interativo. A confirmação mostra que **todos os chunks validados** serão enviados ao Google Gemini. `N`/`n`, cancelamento, execução não interativa ou falha de validação impedem a chamada. Os vetores retornados são validados pelo adaptador e permanecem apenas em memória; não há conexão nem escrita no PostgreSQL. Com pip e o ambiente ativado, use `python src/ingest.py --supervised`.
+
+   A revisão humana não conta tokens. O limite de 1.000 caracteres por chunk não garante, por si só, o limite de 2.048 tokens do modelo; se o Gemini rejeitar um texto, a execução termina sem persistir dados. A persistência é uma etapa posterior e separada.
+
+   Os testes automatizados exercitam a aprovação com provedor e cliente Google simulados. Verificam ordem dos textos, parâmetros, vetores normalizados e bloqueio antes da aprovação, sem chamadas externas nem acesso ao banco.
 
 4. O PostgreSQL com pgVector e o serviço `bootstrap_vector_ext` estão configurados para as etapas futuras de persistência. Quando a integração for implementada, confirme a extensão com:
 
@@ -242,7 +252,7 @@ O modo de inspeção atual exige somente `PDF_PATH`, que pode ser definido no am
 
    O resultado esperado é `t`. Se retornar `f`, consulte `docker compose logs bootstrap_vector_ext` e resolva a instalação.
 
-> **Validação automatizada da inspeção e ingestão:** 52 testes de ingestão passaram, e a suíte completa passou com 69 testes. Para executá-los sem chamadas externas:
+> **Validação automatizada da inspeção e ingestão:** 57 testes de ingestão passaram, e a suíte completa passou com 74 testes. Para executá-los sem chamadas externas:
 >
 > ```console
 > uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
@@ -250,7 +260,7 @@ O modo de inspeção atual exige somente `PDF_PATH`, que pode ser definido no am
 >
 > Esses testes simulam `load_dotenv` e `PyPDFLoader`, usam arquivos temporários e exercitam o splitter com textos sintéticos; não leem o `.env` local nem o PDF do projeto. Uma validação local separada, com a geração dos relatórios direcionada a um diretório temporário, confirmou no PDF real 34 páginas com texto e 67 chunks de 429–999 caracteres; os offsets corresponderam às páginas e todo o conteúdo não branco foi coberto. Não houve chamada a Gemini nem acesso ao PostgreSQL.
 >
-> **Estado da implementação:** o modo de inspeção, a opção local `--preview-chunks` e a simulação `--simulate-supervised` estão implementados. O relatório dos chunks é um artefato de revisão, não uma entrada do pipeline. A revisão humana dos limites no PDF real foi aprovada. Os modos supervisionado e automático completos permanecem planejados; embeddings reais na ingestão, persistência, busca, chat e validação ponta a ponta também estão pendentes.
+> **Estado da implementação:** inspeção, `--preview-chunks`, simulação `--simulate-supervised` e geração supervisionada de embeddings em memória via `--supervised` estão implementados. O relatório dos chunks é um artefato de revisão, não uma entrada do pipeline. A persistência no PostgreSQL, o modo automático, busca, chat e validação ponta a ponta permanecem pendentes.
 
 ## Decisões arquiteturais
 

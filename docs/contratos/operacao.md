@@ -2,7 +2,7 @@
 
 ## Estado e escopo
 
-Este documento define o fluxo esperado de ingestão e consulta do MVP. O fluxo completo ainda não está implementado. As pré-condições, o carregamento por página, a exportação Markdown, o chunking bruto e a prévia local dos chunks estão implementados. A CLI executa o modo de inspeção por padrão; `--preview-chunks` é um comando de diagnóstico separado, não um quarto modo de ingestão. As demais regras abaixo são contrato para orientar implementação e validação, não evidência de comportamento já executado.
+Este documento define o fluxo esperado de ingestão e consulta do MVP. O fluxo completo ainda não está implementado. As pré-condições, o carregamento por página, a exportação Markdown, o chunking bruto, a prévia local e a geração supervisionada de embeddings em memória estão implementados. A CLI executa o modo de inspeção por padrão; `--preview-chunks` é um comando de diagnóstico separado, não um quarto modo de ingestão. Persistência, consulta e chat continuam pendentes.
 
 ## Ingestão
 
@@ -12,13 +12,15 @@ Este documento define o fluxo esperado de ingestão e consulta do MVP. O fluxo c
 
 As pré-condições verificam presença e caminho; não validam a chave com o Google nem testam a conexão ou o schema do PostgreSQL. O modo de inspeção então abre o PDF localmente, mas não chama Gemini nem altera o banco. `GOOGLE_LLM_MODEL` não é requisito da inspeção nem da ingestão; será necessário no chat.
 
-Se faltar configuração, o erro informa os nomes das variáveis, nunca seus valores. Oito testes unitários cobrem as pré-condições da ingestão e da inspeção:
+`validate_supervised_preconditions()` exige `PDF_PATH`, `GOOGLE_API_KEY` e `GOOGLE_EMBEDDING_MODEL`, além de confirmar que o caminho aponta para um arquivo existente. Não exige `DATABASE_URL` nem `PG_VECTOR_COLLECTION_NAME`, não testa a chave com o Google e não conecta ao PostgreSQL.
+
+Se faltar configuração, o erro informa os nomes das variáveis, nunca seus valores. Dez testes unitários cobrem as pré-condições de ingestão, inspeção e modo supervisionado:
 
 ```console
 uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
 ```
 
-**Resultado:** oito testes aprovados. Eles simulam `load_dotenv` e usam arquivos temporários; não carregam o `.env` local nem um PDF real.
+**Resultado:** dez testes aprovados. Eles simulam `load_dotenv` e usam arquivos temporários; não carregam o `.env` local nem um PDF real.
 
 ### Carregamento, Markdown e chunking bruto (implementados)
 
@@ -40,22 +42,24 @@ A validação falha antes de qualquer integração externa se houver chunks vazi
 
 O arquivo idêntico é reutilizado; um destino existente com conteúdo divergente causa falha sem sobrescrita. O relatório contém o texto do PDF e repete regiões de overlap; sua revisão é humana e seu versionamento requer avaliar o conteúdo. Essa etapa confirma propriedades estruturais e cobertura, não a qualidade semântica dos limites nem a qualidade de recuperação.
 
-O modo de inspeção padrão imprime as quantidades de páginas e páginas com texto, a lista de páginas vazias em base um e o caminho do Markdown validado, sem imprimir conteúdo. Exige somente `PDF_PATH` e encerra antes do chunking. Os testes automatizados cobrem carregamento simulado, exportação, divisão, offsets, cobertura, metadados, ordem, saída do CLI e simulação de aprovação: 52 testes de ingestão e 69 testes da suíte passaram. A simulação local de aprovação está implementada; os modos supervisionado e automático completos ainda não estão implementados.
+O modo de inspeção padrão imprime as quantidades de páginas e páginas com texto, a lista de páginas vazias em base um e o caminho do Markdown validado, sem imprimir conteúdo. Exige somente `PDF_PATH` e encerra antes do chunking. Os testes automatizados cobrem carregamento simulado, exportação, divisão, offsets, cobertura, metadados, ordem, saída do CLI, simulação e aprovação do modo supervisionado: 57 testes de ingestão e 74 testes da suíte passaram. Persistência e modo automático ainda não estão implementados.
 
 **Validação local:** a inspeção do PDF real confirmou 34 páginas com texto, nenhuma página vazia. A prévia local validou 67 chunks, de 429 a 999 caracteres, com offsets correspondentes às páginas e cobertura de todo o conteúdo não branco. Os relatórios foram gravados em diretório temporário nesta validação. Não houve chamada a Gemini nem acesso ao PostgreSQL. A revisão humana dos limites foi aprovada pelo responsável.
 
 **Simulação supervisionada:** `--simulate-supervised` apresenta os relatórios e solicita confirmação `[S/N]` em terminal interativo; `S` ou `s` confirma e `N` ou `n` recusa. Outra resposta é informada como inválida e a pergunta é repetida, sem chamar o provedor. Após a confirmação, encaminha os textos dos mesmos chunks validados a uma função fictícia local, que devolve vetores sem significado semântico em memória. Recusa, cancelamento ou ausência de terminal impedem a chamada. A simulação não utiliza o adaptador Gemini nem acessa o banco e não constitui o modo supervisionado completo.
 
-Em testes automatizados, `embed_approved_chunks()` também recebe uma fábrica de `GeminiEmbeddings` com o cliente Google simulado. O adaptador só é criado após aprovação e recebe os textos dos chunks da prévia na ordem original; os vetores retornados são validados e normalizados pelo adaptador. Esses testes não demonstram o comportamento da API real nem verificam o limite por tokens; o CLI ainda não usa o adaptador real na ingestão.
+**Ingestão supervisionada em memória:** `--supervised` exige as configurações de PDF e Gemini, mas não variáveis nem conexão com o banco. Depois de gerar e validar a prévia, o CLI informa que todos os chunks serão enviados ao Google Gemini e pede aprovação explícita em terminal interativo. A aprovação encaminha os mesmos textos da prévia, na ordem original, ao adaptador compartilhado; os embeddings são validados e normalizados e permanecem em memória. Recusa, cancelamento, entrada inválida não corrigida ou ausência de terminal impedem a criação do adaptador. Falhas do provedor não avançam para persistência, que ainda não está integrada.
+
+Em testes automatizados, `embed_approved_chunks()` recebe uma fábrica simulada; o adaptador real só é instanciado depois da aprovação. Os testes verificam ordem, cardinalidade, dimensão, normalização e bloqueio sem chamadas à API nem acesso ao PostgreSQL. O modo não conta tokens localmente: revisão humana e teto de caracteres não garantem que cada texto fique abaixo do limite em tokens do Gemini.
 
 1. Carregar o PDF indicado por `PDF_PATH` com `PyPDFLoader`, no modo por página.
 2. Preservar a origem (`source`) e a página (`page`, base zero) nos metadados. A biblioteca também fornece `page_label`; ele não substitui o número de página zero-based do contrato.
 3. **Implementado:** dividir cada página em chunks de até 1.000 caracteres, com overlap configurado de 150 entre chunks contíguos da mesma página, conforme o requisito do desafio. A contagem é por caracteres, não por tokens; o overlap efetivo pode variar.
 4. **Implementado:** atribuir `chunk_index` em sequência ao longo do PDF e conservar `source` e `page` em cada chunk.
-5. Gerar embeddings de documento com o adaptador compartilhado de `src/embeddings.py`, que solicita 1.536 dimensões, usa `RETRIEVAL_DOCUMENT`, valida os vetores e os normaliza localmente em L2, conforme o [contrato vetorial](dados.md#contrato-vetorial).
+5. **Implementado até a geração em memória:** gerar embeddings de documento com o adaptador compartilhado de `src/embeddings.py`, que solicita 1.536 dimensões, usa `RETRIEVAL_DOCUMENT`, valida os vetores e os normaliza localmente em L2, conforme o [contrato vetorial](dados.md#contrato-vetorial). A chamada supervisionada ocorre somente após aprovação; os resultados não são persistidos.
 6. Substituir o conteúdo da collection dedicada e persistir cada chunk, embedding e metadados conforme o [contrato de dados](dados.md).
 
-`PyPDFLoader` extrai texto do PDF; o fluxo não inclui OCR de páginas digitalizadas. A documentação do modelo limita cada entrada de embedding a 2.048 tokens. O limite deve ser verificado por tokens, pois 1.000 caracteres não garantem, por si só, que qualquer texto esteja abaixo desse máximo.
+`PyPDFLoader` extrai texto do PDF; o fluxo não inclui OCR de páginas digitalizadas. A documentação do modelo limita cada entrada de embedding a 2.048 tokens. O modo supervisionado exige aprovação antes do envio, mas não conta tokens localmente: 1.000 caracteres não garantem, por si só, que qualquer texto esteja abaixo do máximo. Se o Gemini rejeitar uma entrada, a execução falha antes de qualquer persistência; o contador local permanece uma possível evolução, não parte desta etapa.
 
 ### Adaptador, dimensionalidade e tipos de tarefa
 
@@ -112,21 +116,21 @@ Não há metas aprovadas de latência, recall ou concorrência. A inclusão futu
 
 ## Modos de execução da ingestão
 
-**Estado:** inspeção implementada; supervisionado e automático planejados para entrega incremental. A opção `--preview-chunks` executa validação local adicional, mas não oferece seleção nem continuidade dos três modos.
+**Estado:** inspeção e embeddings supervisionados em memória implementados; persistência e modo automático permanecem planejados. A opção `--preview-chunks` executa validação local adicional, mas não oferece seleção nem continuidade dos três modos.
 
 | Ordem | Modo | Markdown por página | Relatório de chunks | Aprovação humana | Continuidade |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Inspeção | Obrigatório | Não gerado pelo modo; disponível separadamente via `--preview-chunks` | Não solicitada | **Implementado:** valida PDF e Markdown desta execução, informa contagens e caminho e encerra antes de fragmentar. |
-| 2 | Supervisionado | Obrigatório | Obrigatório para revisão | Explícita, depois da validação e revisão dos chunks | Planejado: só continua com os mesmos chunks validados após aprovação. |
+| 2 | Supervisionado | Obrigatório | Obrigatório para revisão | Explícita, depois da validação e revisão dos chunks | **Parcialmente implementado:** gera embeddings em memória após aprovação; persistência ainda pendente. |
 | 3 | Automático | Configurável | Opcional; as validações dos chunks são obrigatórias | Não solicitada | Planejado: continua sem interação após as validações obrigatórias. |
 
-O modo supervisionado será o padrão do MVP quando estiver disponível. Os modos compartilharão a extração e as validações, sem duplicar o pipeline. A inspeção e a prévia local dos chunks exigem somente `PDF_PATH`, sem credenciais de serviços externos nem conexão com o PostgreSQL.
+O modo supervisionado é o caminho interativo do MVP. Os modos compartilham a extração e as validações, sem duplicar o pipeline. Inspeção e prévia local exigem somente `PDF_PATH`; a geração supervisionada exige credenciais Gemini, mas não configuração nem conexão com o PostgreSQL.
 
 **Controle de qualidade implementado na inspeção:** validar abertura e leitura, exigir que `page` corresponda à posição base zero no resultado do loader e verificar que páginas com texto têm `source`. Páginas vazias são registradas e informadas sem renumeração; uma página vazia isolada não invalida o PDF. Ausência de texto utilizável interrompe a execução. O Markdown é gerado a partir das páginas desta execução, e seus bytes são lidos e comparados com a representação esperada. Arquivo idêntico é reutilizado; arquivo divergente causa falha sem sobrescrita. Essa comparação confirma fidelidade à extração, não a qualidade semântica da extração em relação ao PDF. O Markdown é artefato de inspeção, não entrada da fragmentação.
 
-**Interrupção segura:** falha em validação obrigatória ou, no modo supervisionado, recusa, cancelamento, falta de confirmação ou ambiente não interativo impedem o avanço. O comando informa o motivo sem gerar embeddings nem criar, excluir ou modificar dados no banco. A validação automática não substitui a conferência humana da qualidade da extração.
+**Interrupção segura:** falha em validação obrigatória ou, no modo supervisionado, recusa, cancelamento, falta de confirmação ou ambiente não interativo impedem a criação do provedor. Uma falha do Gemini interrompe a execução sem avançar para persistência. Esta etapa não cria, exclui nem modifica dados no banco. A validação automática não substitui a conferência humana da qualidade da extração.
 
-No modo supervisionado, a aprovação ocorrerá depois da geração e validação dos artefatos e da revisão humana do relatório de chunks, mas antes da chamada de embeddings ou do acesso ao banco. Uma recusa ou ausência de confirmação interromperá o processo. No modo automático, omitir a gravação do relatório não dispensará as validações estruturais e de cobertura.
+No modo supervisionado, a aprovação ocorre depois da geração e validação dos artefatos e da revisão humana do relatório de chunks, mas antes do envio dos textos ao Gemini. A confirmação abrange todos os chunks validados. Uma recusa ou ausência de confirmação interrompe o processo. A revisão não conta tokens e não garante o limite de entrada do modelo. A geração em memória não acessa o banco; a persistência exige etapa e autorização próprias. No modo automático, omitir a gravação do relatório não dispensará as validações estruturais e de cobertura.
 
 ## Referências
 
