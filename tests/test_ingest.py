@@ -42,6 +42,7 @@ from src.ingest import (
     get_google_embedding_tpm_limit,
     inspect_pdf,
     ingest_pdf,
+    load_embeddings_json,
     main,
     load_pdf_pages,
     preview_pdf_chunks,
@@ -1296,6 +1297,108 @@ class EmbeddingArtifactExportTests(unittest.TestCase):
                                 token_budget_per_minute=25_000,
                             )
             self.assertEqual(list(Path(directory).glob("*.json")), [])
+
+
+class EmbeddingArtifactLoadTests(unittest.TestCase):
+    @staticmethod
+    def payload() -> dict[str, object]:
+        return {
+            "schema_version": 1,
+            "source_pdf": "sample.pdf",
+            "embedding": {
+                "model": "gemini-test-model",
+                "dimension": OUTPUT_DIMENSIONALITY,
+                "task_type": DOCUMENT_TASK_TYPE,
+                "normalization": "L2",
+            },
+            "chunk_count": 2,
+            "chunks": [
+                {
+                    "text": f"Texto {index}.",
+                    "metadata": {
+                        "source": "sample.pdf",
+                        "page": index,
+                        "chunk_index": index,
+                    },
+                    "embedding": (
+                        [1.0] + [0.0] * (OUTPUT_DIMENSIONALITY - 1)
+                    ),
+                }
+                for index in range(2)
+            ],
+        }
+
+    def test_loads_valid_snapshot_preserving_order_metadata_and_vectors(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot.json"
+            path.write_text(json.dumps(self.payload()), encoding="utf-8")
+
+            artifact = load_embeddings_json(path)
+
+        self.assertEqual(artifact.source_pdf, "sample.pdf")
+        self.assertEqual(
+            artifact.embedding["model"],
+            "gemini-test-model",
+        )
+        self.assertEqual(
+            [chunk.page_content for chunk in artifact.chunks],
+            ["Texto 0.", "Texto 1."],
+        )
+        self.assertEqual(
+            [chunk.metadata["chunk_index"] for chunk in artifact.chunks],
+            [0, 1],
+        )
+        self.assertEqual(len(artifact.vectors), 2)
+        self.assertTrue(
+            all(len(vector) == OUTPUT_DIMENSIONALITY for vector in artifact.vectors)
+        )
+
+    def test_rejects_invalid_snapshot_without_external_services(self) -> None:
+        invalid_mutations = (
+            ("schema", lambda payload: payload.update(schema_version=2)),
+            ("count", lambda payload: payload.update(chunk_count=3)),
+            (
+                "order",
+                lambda payload: payload["chunks"][1]["metadata"].update(
+                    chunk_index=0
+                ),
+            ),
+            (
+                "metadata",
+                lambda payload: payload["chunks"][0]["metadata"].pop("source"),
+            ),
+            (
+                "dimension",
+                lambda payload: payload["chunks"][0].update(embedding=[1.0]),
+            ),
+            (
+                "normalization",
+                lambda payload: payload["chunks"][0].update(
+                    embedding=[0.0] * OUTPUT_DIMENSIONALITY
+                ),
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot.json"
+            for label, mutate in invalid_mutations:
+                with self.subTest(label=label):
+                    payload = self.payload()
+                    mutate(payload)
+                    path.write_text(json.dumps(payload), encoding="utf-8")
+                    with self.assertRaises(EmbeddingArtifactError):
+                        load_embeddings_json(path)
+
+    def test_rejects_missing_or_malformed_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot.json"
+            with self.assertRaises(EmbeddingArtifactError):
+                load_embeddings_json(path)
+
+            path.write_text("{not-json", encoding="utf-8")
+            with self.assertRaises(EmbeddingArtifactError):
+                load_embeddings_json(path)
 
 
 class SupervisedEmbeddingAdapterTests(unittest.TestCase):

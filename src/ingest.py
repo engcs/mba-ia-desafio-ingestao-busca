@@ -70,6 +70,14 @@ class EmbeddingArtifactError(ValueError):
 
 
 @dataclass(frozen=True)
+class EmbeddingArtifact:
+    source_pdf: str
+    embedding: dict[str, object]
+    chunks: list[Document]
+    vectors: list[list[float]]
+
+
+@dataclass(frozen=True)
 class PDFPageLoadResult:
     total_pages: int
     pages_with_text: list[Document]
@@ -733,6 +741,113 @@ def export_embeddings_json(
         ) from None
 
     return artifact_path
+
+
+def load_embeddings_json(artifact_path: Path) -> EmbeddingArtifact:
+    """Carrega e valida snapshot local sem acessar provedores ou o banco."""
+    if __package__:
+        from .embeddings import DOCUMENT_TASK_TYPE, OUTPUT_DIMENSIONALITY
+    else:
+        from embeddings import DOCUMENT_TASK_TYPE, OUTPUT_DIMENSIONALITY
+
+    try:
+        payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise EmbeddingArtifactError(
+            "Não foi possível ler o JSON do snapshot de embeddings."
+        ) from None
+
+    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+        raise EmbeddingArtifactError(
+            "Versão ou estrutura do snapshot de embeddings inválida."
+        )
+
+    source_pdf = payload.get("source_pdf")
+    embedding = payload.get("embedding")
+    chunks_payload = payload.get("chunks")
+    chunk_count = payload.get("chunk_count")
+    if (
+        not isinstance(source_pdf, str)
+        or not source_pdf.strip()
+        or not isinstance(embedding, dict)
+        or not isinstance(chunks_payload, list)
+        or not chunks_payload
+        or isinstance(chunk_count, bool)
+        or not isinstance(chunk_count, int)
+        or chunk_count != len(chunks_payload)
+    ):
+        raise EmbeddingArtifactError(
+            "Contagem ou estrutura dos chunks do snapshot inválida."
+        )
+
+    model = embedding.get("model")
+    if (
+        not isinstance(model, str)
+        or not model.strip()
+        or embedding.get("dimension") != OUTPUT_DIMENSIONALITY
+        or embedding.get("task_type") != DOCUMENT_TASK_TYPE
+        or embedding.get("normalization") != "L2"
+    ):
+        raise EmbeddingArtifactError(
+            "Configuração vetorial do snapshot incompatível."
+        )
+
+    documents: list[Document] = []
+    vectors: list[list[float]] = []
+    for index, chunk in enumerate(chunks_payload):
+        if not isinstance(chunk, dict):
+            raise EmbeddingArtifactError(
+                f"O chunk {index} tem estrutura inválida."
+            )
+        text = chunk.get("text")
+        metadata = chunk.get("metadata")
+        vector = chunk.get("embedding")
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or not isinstance(metadata, dict)
+            or not isinstance(metadata.get("source"), str)
+            or not metadata["source"].strip()
+            or isinstance(metadata.get("page"), bool)
+            or not isinstance(metadata.get("page"), int)
+            or metadata["page"] < 0
+            or isinstance(metadata.get("chunk_index"), bool)
+            or not isinstance(metadata.get("chunk_index"), int)
+            or metadata.get("chunk_index") != index
+            or not isinstance(vector, list)
+        ):
+            raise EmbeddingArtifactError(
+                f"O chunk {index} tem texto, metadados ou ordem inválidos."
+            )
+        try:
+            values = [float(value) for value in vector]
+        except (TypeError, ValueError, OverflowError):
+            raise EmbeddingArtifactError(
+                f"O embedding {index} contém valores não numéricos."
+            ) from None
+        if len(values) != OUTPUT_DIMENSIONALITY:
+            raise EmbeddingArtifactError(
+                f"O embedding {index} tem dimensão incompatível."
+            )
+        if not all(math.isfinite(value) for value in values):
+            raise EmbeddingArtifactError(
+                f"O embedding {index} contém valor não finito."
+            )
+        if not math.isclose(
+            math.hypot(*values), 1.0, rel_tol=0.0, abs_tol=1e-12
+        ):
+            raise EmbeddingArtifactError(
+                f"O embedding {index} não está normalizado em L2."
+            )
+        documents.append(Document(page_content=text, metadata=dict(metadata)))
+        vectors.append(values)
+
+    return EmbeddingArtifact(
+        source_pdf=source_pdf,
+        embedding=dict(embedding),
+        chunks=documents,
+        vectors=vectors,
+    )
 
 
 def preview_pdf_chunks() -> PDFChunkPreviewResult:
