@@ -11,6 +11,7 @@ from langchain_core.documents import Document
 from src.embeddings import (
     DOCUMENT_TASK_TYPE,
     OUTPUT_DIMENSIONALITY,
+    EmbeddingProviderError,
     GeminiEmbeddings,
 )
 from src.ingest import (
@@ -1102,7 +1103,7 @@ class SupervisedEmbeddingAdapterTests(unittest.TestCase):
                             embed_approved_chunks(preview, factory)
                     factory.assert_not_called()
 
-    def test_adapter_failures_are_sanitized_and_do_not_return_vectors(self) -> None:
+    def test_adapter_failures_preserve_causes_and_do_not_return_vectors(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             preview = self.preview(directory)
             for response in (
@@ -1128,11 +1129,47 @@ class SupervisedEmbeddingAdapterTests(unittest.TestCase):
                         with self.assertRaises(
                             SupervisedIngestionError
                         ) as raised:
-                            embed_approved_chunks(
-                                preview,
-                                lambda: GeminiEmbeddings(model="unit-test-model"),
-                            )
+                            if isinstance(response, Exception):
+                                with self.assertLogs(
+                                    "src.embeddings",
+                                    level="ERROR",
+                                ):
+                                    embed_approved_chunks(
+                                        preview,
+                                        lambda: GeminiEmbeddings(
+                                            model="unit-test-model"
+                                        ),
+                                    )
+                            else:
+                                embed_approved_chunks(
+                                    preview,
+                                    lambda: GeminiEmbeddings(
+                                        model="unit-test-model"
+                                    ),
+                                )
                     self.assertNotIn("private text", str(raised.exception))
+                    if isinstance(response, Exception):
+                        self.assertEqual(
+                            str(raised.exception),
+                            "Falha ao gerar embeddings (EmbeddingProviderError).",
+                        )
+                        self.assertIsInstance(
+                            raised.exception.__cause__,
+                            EmbeddingProviderError,
+                        )
+                        self.assertIs(
+                            raised.exception.__cause__.__cause__,
+                            response,
+                        )
+                    else:
+                        self.assertEqual(
+                            str(raised.exception),
+                            "Falha ao gerar embeddings (ValueError).",
+                        )
+                        self.assertIsInstance(
+                            raised.exception.__cause__,
+                            ValueError,
+                        )
 
 
 class IngestCommandTests(unittest.TestCase):

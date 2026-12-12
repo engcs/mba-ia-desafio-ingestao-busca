@@ -193,27 +193,47 @@ class GeminiEmbeddingsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Quantidade de embeddings"):
             self.embeddings.embed_documents(["first", "second"])
 
-    def test_provider_failure_is_reported_without_exposing_details(self) -> None:
-        self.client.embed_documents.side_effect = RuntimeError(
-            "GOOGLE_API_KEY=private-test-value"
-        )
+    def test_document_provider_failure_logs_full_redacted_traceback(self) -> None:
+        def fail_request(*args: object, **kwargs: object) -> None:
+            try:
+                raise ValueError("upstream status detail")
+            except ValueError as cause:
+                raise RuntimeError(
+                    "HTTP 413; GOOGLE_API_KEY=private-test-value"
+                ) from cause
 
-        with self.assertRaises(EmbeddingProviderError) as raised:
+        self.client.embed_documents.side_effect = fail_request
+
+        with (
+            self.assertLogs("src.embeddings", level="ERROR") as captured,
+            self.assertRaises(EmbeddingProviderError) as raised,
+        ):
             self.embeddings.embed_documents(["document"])
 
-        self.assertIn("RuntimeError", str(raised.exception))
-        self.assertNotIn("private-test-value", str(raised.exception))
+        self.assertIn("Traceback (most recent call last)", captured.output[0])
+        self.assertIn("HTTP 413", captured.output[0])
+        self.assertIn("upstream status detail", captured.output[0])
+        self.assertIn("GOOGLE_API_KEY=[REDACTED]", captured.output[0])
+        self.assertNotIn("private-test-value", captured.output[0])
+        self.assertIsInstance(raised.exception.__cause__, RuntimeError)
+        self.assertIsInstance(raised.exception.__cause__.__cause__, ValueError)
 
-    def test_query_provider_failure_is_reported_without_exposing_details(self) -> None:
+    def test_query_provider_failure_logs_full_redacted_traceback(self) -> None:
         self.client.embed_query.side_effect = RuntimeError(
-            "GOOGLE_API_KEY=private-test-value"
+            "HTTP 503; GOOGLE_API_KEY=private-test-value"
         )
 
-        with self.assertRaises(EmbeddingProviderError) as raised:
+        with (
+            self.assertLogs("src.embeddings", level="ERROR") as captured,
+            self.assertRaises(EmbeddingProviderError) as raised,
+        ):
             self.embeddings.embed_query("question")
 
-        self.assertIn("RuntimeError", str(raised.exception))
-        self.assertNotIn("private-test-value", str(raised.exception))
+        self.assertIn("Traceback (most recent call last)", captured.output[0])
+        self.assertIn("HTTP 503", captured.output[0])
+        self.assertIn("GOOGLE_API_KEY=[REDACTED]", captured.output[0])
+        self.assertNotIn("private-test-value", captured.output[0])
+        self.assertIsInstance(raised.exception.__cause__, RuntimeError)
 
     def test_langchain_async_interface_uses_the_same_query_contract(self) -> None:
         self.client.embed_query.return_value = vector(3.0, 4.0)

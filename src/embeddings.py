@@ -1,19 +1,58 @@
+import logging
 import math
 import os
+import re
+import traceback
 from collections.abc import Sequence
 
 from dotenv import load_dotenv
 from langchain_core.embeddings import Embeddings
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
+logger = logging.getLogger(__name__)
+
 OUTPUT_DIMENSIONALITY = 1536
 DOCUMENT_TASK_TYPE = "RETRIEVAL_DOCUMENT"
 QUERY_TASK_TYPE = "RETRIEVAL_QUERY"
 NORMALIZED_NORM_TOLERANCE = 1e-12
 
+_SECRET_ASSIGNMENT_PATTERN = re.compile(
+    r"(?i)((?:google_api_key|api[_ -]?key|authorization|"
+    r"access[_ -]?token|refresh[_ -]?token|password|secret)\s*[=:]\s*)"
+    r"""("[^"]*"|'[^']*'|[^\s,;]+)"""
+)
+_BEARER_TOKEN_PATTERN = re.compile(
+    r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"
+)
+_GOOGLE_API_KEY_PATTERN = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
+
 
 class EmbeddingProviderError(RuntimeError):
-    """Falha sanitizada ao solicitar embeddings ao provedor."""
+    """Falha ao solicitar embeddings ao provedor."""
+
+
+def _format_provider_diagnostic(error: Exception) -> str:
+    """Formata a cadeia completa de exceções, ocultando apenas credenciais."""
+    diagnostic = "".join(traceback.format_exception(error))
+    configured_key = os.getenv("GOOGLE_API_KEY")
+    if configured_key:
+        diagnostic = diagnostic.replace(configured_key, "[REDACTED]")
+    diagnostic = _SECRET_ASSIGNMENT_PATTERN.sub(
+        r"\1[REDACTED]",
+        diagnostic,
+    )
+    diagnostic = _BEARER_TOKEN_PATTERN.sub("Bearer [REDACTED]", diagnostic)
+    return _GOOGLE_API_KEY_PATTERN.sub("[REDACTED]", diagnostic)
+
+
+def _log_provider_failure(operation: str, error: Exception) -> None:
+    """Registra o traceback completo do provedor sem expor credenciais."""
+    logger.error(
+        "Falha no provedor Google Gemini durante %s; "
+        "diagnóstico completo (credenciais redigidas):\n%s",
+        operation,
+        _format_provider_diagnostic(error),
+    )
 
 
 class GeminiEmbeddings(Embeddings):
@@ -45,10 +84,10 @@ class GeminiEmbeddings(Embeddings):
                 output_dimensionality=OUTPUT_DIMENSIONALITY,
             )
         except Exception as error:
+            _log_provider_failure("geração de embeddings de documentos", error)
             raise EmbeddingProviderError(
-                "Falha no provedor Google Gemini ao gerar embeddings de documentos "
-                f"({type(error).__name__})."
-            ) from None
+                "Falha no provedor Google Gemini ao gerar embeddings de documentos."
+            ) from error
 
         try:
             embeddings = list(embeddings)
@@ -79,10 +118,10 @@ class GeminiEmbeddings(Embeddings):
                 output_dimensionality=OUTPUT_DIMENSIONALITY,
             )
         except Exception as error:
+            _log_provider_failure("geração de embedding da consulta", error)
             raise EmbeddingProviderError(
-                "Falha no provedor Google Gemini ao gerar embedding da consulta "
-                f"({type(error).__name__})."
-            ) from None
+                "Falha no provedor Google Gemini ao gerar embedding da consulta."
+            ) from error
 
         return self._normalize_vector(embedding, position="consulta")
 

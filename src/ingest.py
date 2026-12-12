@@ -662,7 +662,7 @@ def embed_approved_chunks(
     except Exception as error:
         raise SupervisedIngestionError(
             f"Falha ao gerar embeddings ({type(error).__name__})."
-        ) from None
+        ) from error
     if len(vectors) != len(texts):
         raise SupervisedIngestionError(
             "Quantidade de vetores diferente da quantidade de chunks."
