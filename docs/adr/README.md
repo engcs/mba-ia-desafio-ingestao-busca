@@ -16,6 +16,7 @@ Cada ADR registra uma decisão arquitetural relevante, seu contexto e consequên
 | [ADR-0006](0006-dimensao-e-busca-vetorial.md) | Fixar embeddings em 1.536 dimensões e iniciar com busca exata | Aceito | 2026-12-01 | Validada pelo responsável; benchmark pendente |
 | [ADR-0007](0007-reingestao-por-substituicao-integral.md) | Substituir integralmente a collection em cada ingestão | Aceito | 2026-12-01 | Validada pelo responsável; teste de reingestão pendente |
 | [ADR-0008](0008-adaptador-compartilhado-de-embeddings.md) | Centralizar o contrato de embeddings em adaptador próprio | Aceito | 2026-12-05 | Aprovada pelo responsável; adaptador validado |
+| [ADR-0009](0009-diagnosticos-completos-de-falhas.md) | Registrar diagnósticos completos de falhas técnicas | Aceito | 2026-12-12 | Logging do provedor Gemini implementado; cobertura restante pendente |
 
 Os status preexistentes dos ADRs 0001, 0003 e 0004 foram preservados na adequação documental; a aprovação rastreável precisa ser localizada ou ratificada. A data de implementação, isoladamente, não comprova aprovação nem a data efetiva da decisão.
 
