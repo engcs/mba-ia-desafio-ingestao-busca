@@ -26,7 +26,8 @@ from src.ingest import (
     PDFLoadError,
     PDFPageLoadResult,
     REQUIRED_INGEST_ENV_VARS,
-    SupervisedSimulationError,
+    REQUIRED_SUPERVISED_ENV_VARS,
+    SupervisedIngestionError,
     chunk_pdf_pages,
     chunk_pdf_pages_with_spans,
     embed_approved_chunks,
@@ -42,6 +43,7 @@ from src.ingest import (
     run_supervised_simulation,
     validate_ingest_preconditions,
     validate_inspection_preconditions,
+    validate_supervised_preconditions,
     validate_pdf_chunk_spans,
 )
 
@@ -181,6 +183,48 @@ class IngestPreconditionTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(IngestionPreconditionError, "PDF_PATH"):
                 validate_inspection_preconditions()
+
+    def test_supervised_requires_gemini_but_not_database_configuration(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            pdf_path.write_bytes(b"")
+            environment = {
+                "PDF_PATH": str(pdf_path),
+                "GOOGLE_API_KEY": "unit-test-api-key",
+                "GOOGLE_EMBEDDING_MODEL": "unit-test-embedding-model",
+            }
+
+            with (
+                patch.dict(os.environ, environment, clear=True),
+                patch("src.ingest.load_dotenv") as load_dotenv,
+            ):
+                result = validate_supervised_preconditions()
+
+        self.assertEqual(result, pdf_path)
+        load_dotenv.assert_called_once_with()
+        self.assertTrue(
+            set(REQUIRED_SUPERVISED_ENV_VARS).isdisjoint(
+                {"DATABASE_URL", "PG_VECTOR_COLLECTION_NAME"}
+            )
+        )
+
+    def test_supervised_missing_configuration_reports_names_not_values(self) -> None:
+        environment = {
+            "PDF_PATH": "private-test-path",
+            "GOOGLE_API_KEY": "private-test-key",
+            "GOOGLE_EMBEDDING_MODEL": " ",
+        }
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch("src.ingest.load_dotenv"),
+        ):
+            with self.assertRaises(IngestionPreconditionError) as raised:
+                validate_supervised_preconditions()
+
+        message = str(raised.exception)
+        self.assertIn("GOOGLE_EMBEDDING_MODEL", message)
+        self.assertNotIn("private-test-path", message)
+        self.assertNotIn("private-test-key", message)
 
 
 class PDFPageLoadingTests(unittest.TestCase):
@@ -814,7 +858,7 @@ class SupervisedSimulationTests(unittest.TestCase):
                             prompt.side_effect = answer
                         else:
                             prompt.return_value = answer
-                        with self.assertRaises(SupervisedSimulationError):
+                        with self.assertRaises(SupervisedIngestionError):
                             run_supervised_simulation(preview)
                         provider.assert_not_called()
 
@@ -826,7 +870,7 @@ class SupervisedSimulationTests(unittest.TestCase):
                 patch("builtins.input") as prompt,
                 patch("src.ingest.simulate_document_embeddings") as provider,
             ):
-                with self.assertRaisesRegex(SupervisedSimulationError, "interativo"):
+                with self.assertRaisesRegex(SupervisedIngestionError, "interativo"):
                     run_supervised_simulation(preview)
                 prompt.assert_not_called()
                 provider.assert_not_called()
@@ -859,7 +903,7 @@ class SupervisedSimulationTests(unittest.TestCase):
                 redirect_stdout(StringIO()) as output,
             ):
                 with self.assertRaisesRegex(
-                    SupervisedSimulationError,
+                    SupervisedIngestionError,
                     "não aprovados",
                 ):
                     run_supervised_simulation(preview)
@@ -881,7 +925,7 @@ class SupervisedSimulationTests(unittest.TestCase):
                             provider.side_effect = result
                         else:
                             provider.return_value = result
-                        with self.assertRaises(SupervisedSimulationError) as raised:
+                        with self.assertRaises(SupervisedIngestionError) as raised:
                             run_supervised_simulation(preview)
                         self.assertNotIn("private text", str(raised.exception))
 
@@ -905,6 +949,95 @@ class SupervisedSimulationTests(unittest.TestCase):
 
         self.assertIn("2 vetores fictícios em memória", output.getvalue())
         self.assertIn("nenhum embedding real ou dado persistido", output.getvalue())
+
+    def test_real_supervised_cli_calls_provider_only_after_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            output = StringIO()
+            stderr = StringIO()
+            provider = MagicMock()
+            provider.embed_documents.return_value = [[0.1], [0.2]]
+            environment = {
+                "PDF_PATH": "sample.pdf",
+                "GOOGLE_API_KEY": "unit-test-api-key",
+                "GOOGLE_EMBEDDING_MODEL": "unit-test-embedding-model",
+            }
+
+            def approve(prompt: str) -> str:
+                self.assertIn("2 chunks", prompt)
+                self.assertIn("Google Gemini", prompt)
+                self.assertIn("Modo supervisionado", output.getvalue())
+                self.assertNotIn("DATABASE_URL", os.environ)
+                factory.assert_not_called()
+                return "S"
+
+            with (
+                patch.dict(os.environ, environment, clear=True),
+                patch("src.ingest.validate_supervised_preconditions") as preconditions,
+                patch("src.ingest.preview_pdf_chunks", return_value=preview),
+                patch("src.ingest._create_gemini_embeddings", return_value=provider)
+                as factory,
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", side_effect=approve),
+                redirect_stdout(output),
+                redirect_stderr(stderr),
+            ):
+                main(["--supervised"])
+
+        preconditions.assert_called_once_with()
+        factory.assert_called_once_with()
+        provider.embed_documents.assert_called_once_with(
+            ["Primeiro texto.", "Segundo texto."]
+        )
+        self.assertIn("2 embeddings em memória", output.getvalue())
+        self.assertIn("nenhum dado foi persistido", output.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_real_supervised_refusal_never_creates_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            stderr = StringIO()
+
+            with (
+                patch("src.ingest.validate_supervised_preconditions"),
+                patch("src.ingest.preview_pdf_chunks", return_value=preview),
+                patch("src.ingest._create_gemini_embeddings") as factory,
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="N"),
+                redirect_stderr(stderr),
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    main(["--supervised"])
+
+        self.assertEqual(raised.exception.code, 1)
+        factory.assert_not_called()
+        self.assertIn("Chunks não aprovados", stderr.getvalue())
+
+    def test_real_supervised_precondition_failure_blocks_preview_and_provider(
+        self,
+    ) -> None:
+        stderr = StringIO()
+        with (
+            patch(
+                "src.ingest.validate_supervised_preconditions",
+                side_effect=IngestionPreconditionError(
+                    "Configure GOOGLE_API_KEY."
+                ),
+            ),
+            patch("src.ingest.preview_pdf_chunks") as preview,
+            patch("src.ingest._create_gemini_embeddings") as factory,
+            redirect_stderr(stderr),
+        ):
+            with self.assertRaises(SystemExit) as raised:
+                main(["--supervised"])
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn(
+            "Pré-condições da ingestão supervisionada não atendidas",
+            stderr.getvalue(),
+        )
+        preview.assert_not_called()
+        factory.assert_not_called()
 
 
 class SupervisedEmbeddingAdapterTests(unittest.TestCase):
@@ -965,7 +1098,7 @@ class SupervisedEmbeddingAdapterTests(unittest.TestCase):
                             prompt.side_effect = answer
                         else:
                             prompt.return_value = answer
-                        with self.assertRaises(SupervisedSimulationError):
+                        with self.assertRaises(SupervisedIngestionError):
                             embed_approved_chunks(preview, factory)
                     factory.assert_not_called()
 
@@ -993,7 +1126,7 @@ class SupervisedEmbeddingAdapterTests(unittest.TestCase):
                         ),
                     ):
                         with self.assertRaises(
-                            SupervisedSimulationError
+                            SupervisedIngestionError
                         ) as raised:
                             embed_approved_chunks(
                                 preview,

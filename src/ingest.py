@@ -23,6 +23,11 @@ REQUIRED_INGEST_ENV_VARS = (
     "DATABASE_URL",
     "PG_VECTOR_COLLECTION_NAME",
 )
+REQUIRED_SUPERVISED_ENV_VARS = (
+    "PDF_PATH",
+    "GOOGLE_API_KEY",
+    "GOOGLE_EMBEDDING_MODEL",
+)
 
 
 class IngestionPreconditionError(ValueError):
@@ -45,8 +50,8 @@ class MarkdownExportError(ValueError):
     """Falha ao gerar ou salvar o Markdown da extração."""
 
 
-class SupervisedSimulationError(ValueError):
-    """Simulação interrompida ou resultado simulado inválido."""
+class SupervisedIngestionError(ValueError):
+    """Ingestão supervisionada interrompida ou resultado inválido."""
 
 
 @dataclass(frozen=True)
@@ -110,6 +115,24 @@ def validate_ingest_preconditions() -> Path:
     if missing:
         raise IngestionPreconditionError(
             "Configure as variáveis necessárias à ingestão: "
+            + ", ".join(missing)
+        )
+
+    return _validate_pdf_file(os.environ["PDF_PATH"])
+
+
+def validate_supervised_preconditions() -> Path:
+    """Valida PDF e Gemini sem exigir configuração ou conexão com o banco."""
+    load_dotenv()
+
+    missing = [
+        name
+        for name in REQUIRED_SUPERVISED_ENV_VARS
+        if not (os.getenv(name) or "").strip()
+    ]
+    if missing:
+        raise IngestionPreconditionError(
+            "Configure as variáveis necessárias à ingestão supervisionada: "
             + ", ".join(missing)
         )
 
@@ -604,20 +627,20 @@ def simulate_document_embeddings(texts: list[str]) -> list[list[float]]:
     return [[1.0, 0.0] for _ in texts]
 
 
-def _approve_supervised_chunks() -> None:
+def _approve_supervised_chunks(prompt: str) -> None:
     """Solicita confirmação antes de criar ou chamar qualquer provedor."""
     if not sys.stdin.isatty():
-        raise SupervisedSimulationError("É necessário um terminal interativo.")
+        raise SupervisedIngestionError("É necessário um terminal interativo.")
     while True:
         try:
-            answer = input("Aprovar os chunks para a simulação? [S/N]: ")
+            answer = input(prompt)
         except (EOFError, KeyboardInterrupt):
-            raise SupervisedSimulationError(
+            raise SupervisedIngestionError(
                 "Confirmação cancelada ou ausente."
             ) from None
         response = answer.strip().casefold()
         if response == "n":
-            raise SupervisedSimulationError("Chunks não aprovados.")
+            raise SupervisedIngestionError("Chunks não aprovados.")
         if response == "s":
             break
         print("Resposta inválida; informe S ou N.")
@@ -626,18 +649,22 @@ def _approve_supervised_chunks() -> None:
 def embed_approved_chunks(
     preview: PDFChunkPreviewResult,
     provider_factory: Callable[[], Embeddings],
+    *,
+    approval_target: str = "provedor",
 ) -> list[list[float]]:
     """Gera vetores em memória após aprovação, usando os chunks da prévia."""
-    _approve_supervised_chunks()
     texts = [span.document.page_content for span in preview.chunks]
+    _approve_supervised_chunks(
+        f"Aprovar o envio de {len(texts)} chunks para {approval_target}? [S/N]: "
+    )
     try:
         vectors = provider_factory().embed_documents(texts)
     except Exception as error:
-        raise SupervisedSimulationError(
+        raise SupervisedIngestionError(
             f"Falha ao gerar embeddings ({type(error).__name__})."
         ) from None
     if len(vectors) != len(texts):
-        raise SupervisedSimulationError(
+        raise SupervisedIngestionError(
             "Quantidade de vetores diferente da quantidade de chunks."
         )
     return vectors
@@ -655,12 +682,39 @@ class _SimulatedEmbeddings(Embeddings):
 
 def run_supervised_simulation(preview: PDFChunkPreviewResult) -> int:
     """Executa o fluxo aprovado usando somente o provedor fictício."""
-    return len(embed_approved_chunks(preview, _SimulatedEmbeddings))
+    return len(
+        embed_approved_chunks(
+            preview,
+            _SimulatedEmbeddings,
+            approval_target="simulação local",
+        )
+    )
+
+
+def _create_gemini_embeddings() -> Embeddings:
+    """Cria o adaptador real somente depois da aprovação supervisionada."""
+    if __package__:
+        from .embeddings import GeminiEmbeddings
+    else:
+        from embeddings import GeminiEmbeddings
+
+    return GeminiEmbeddings()
+
+
+def run_supervised_ingestion(
+    preview: PDFChunkPreviewResult,
+) -> list[list[float]]:
+    """Gera embeddings Gemini em memória após aprovação explícita."""
+    return embed_approved_chunks(
+        preview,
+        _create_gemini_embeddings,
+        approval_target="Google Gemini",
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Inspeciona a extração ou a divisão local do PDF."
+        description="Inspeciona, valida ou ingere chunks de um PDF."
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -676,18 +730,35 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="solicita aprovação e simula embeddings localmente, sem rede ou banco",
     )
+    mode.add_argument(
+        "--supervised",
+        action="store_true",
+        help=(
+            "revisa os chunks, pede aprovação e gera embeddings reais em memória; "
+            "não persiste no PostgreSQL"
+        ),
+    )
     arguments = parser.parse_args(argv)
+    uses_chunk_preview = (
+        arguments.preview_chunks
+        or arguments.simulate_supervised
+        or arguments.supervised
+    )
 
     try:
+        if arguments.supervised:
+            validate_supervised_preconditions()
         result = (
             preview_pdf_chunks()
-            if arguments.preview_chunks or arguments.simulate_supervised
+            if uses_chunk_preview
             else inspect_pdf()
         )
     except IngestionPreconditionError as error:
         operation = (
-            "prévia dos chunks"
-            if arguments.preview_chunks or arguments.simulate_supervised
+            "ingestão supervisionada"
+            if arguments.supervised
+            else "prévia dos chunks"
+            if uses_chunk_preview
             else "inspeção"
         )
         print(
@@ -743,12 +814,32 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
             try:
                 count = run_supervised_simulation(result)
-            except SupervisedSimulationError as error:
+            except SupervisedIngestionError as error:
                 print(f"Simulação interrompida: {error}", file=sys.stderr)
                 raise SystemExit(1) from None
             print(
                 f"Simulação concluída: {count} vetores fictícios em memória; "
                 "nenhum embedding real ou dado persistido."
+            )
+        elif arguments.supervised:
+            print(
+                "Modo supervisionado: revise os relatórios. Esta revisão não "
+                "conta tokens; o Gemini pode rejeitar entradas acima do limite. "
+                "Após a aprovação, todos os textos dos chunks serão enviados "
+                "ao Google Gemini; os vetores ficarão em memória e o "
+                "PostgreSQL não será acessado."
+            )
+            try:
+                vectors = run_supervised_ingestion(result)
+            except SupervisedIngestionError as error:
+                print(
+                    f"Ingestão supervisionada interrompida: {error}",
+                    file=sys.stderr,
+                )
+                raise SystemExit(1) from None
+            print(
+                f"Ingestão supervisionada concluída: {len(vectors)} embeddings "
+                "em memória; nenhum dado foi persistido."
             )
         else:
             print(
