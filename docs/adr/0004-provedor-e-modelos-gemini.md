@@ -1,12 +1,13 @@
 # ADR-0004: Usar Gemini para chat e embeddings
 
-- **Data da decisão:** 2026-11-28
-- **Elaborado retrospectivamente em:** 2026-11-28
-- **Status:** Accepted
+- **Status:** Aceito
+- **Data:** 2026-12-01
 
-## Contexto e problema
+## Contexto
 
 O desafio requer um modelo de linguagem para responder perguntas e um modelo de embeddings para a busca, mas não fixa provedor ou modelos. O README do baseline apresentava OpenAI e Gemini como opções. Em 2026-11-28, o README e o template de configuração do projeto passaram a registrar a escolha do Google e de modelos específicos.
+
+O registro foi elaborado retrospectivamente em 2026-11-28. A evidência da aprovação mencionada neste registro permanece pendente de identificação.
 
 ## Requisitos e critérios de decisão
 
@@ -26,7 +27,7 @@ O README do baseline lista OpenAI e Gemini como opções, mas os artefatos do pr
 | --- | --- | --- | --- |
 | Comparação entre provedores ou modelos | Não documentados | Não documentados | Pendente de evidências; a seleção registrada permanece vigente |
 
-## Decisão adotada
+## Decisão
 
 Usar `gemini-3.5-flash-lite` como LLM de chat e `gemini-embedding-001` para embeddings, por meio do adaptador `langchain-google-genai`.
 
@@ -77,5 +78,5 @@ O README e o `.env.example` versionados registram a seleção dos modelos e a di
 
 ## ADRs relacionados
 
-- [ADR-0001](0001-gerenciamento-local-de-credenciais.md) — configuração e credenciais locais.
-- [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) — dependências e versão do adaptador.
+- Relaciona-se com [ADR-0001](0001-gerenciamento-local-de-credenciais.md) — configuração e credenciais locais.
+- Relaciona-se com [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) — dependências e versão do adaptador.

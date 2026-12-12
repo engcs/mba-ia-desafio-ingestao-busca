@@ -1,60 +1,43 @@
 # Architecture Decision Records
 
-Este diretório registra decisões arquiteturais relevantes do projeto em documentos Markdown concisos e focados em uma decisão coerente. O formato segue a abordagem leve de Michael Nygard — contexto, decisão e consequências — ampliada com critérios, alternativas, riscos e evidências.
+Este diretório adota o [ADR Standard 1.0.0](https://github.com/d3vcs/adr-standard/blob/5ad551b30f3224d79705d54a001285218df4859c/ADR_STANDARD.md). O padrão é a fonte normativa para identidade, estrutura e evolução dos registros; o idioma estrutural escolhido é português brasileiro.
+
+Cada ADR registra uma decisão arquitetural relevante, seu contexto e consequências. O índice é um catálogo; o próprio ADR é a fonte do status.
 
 ## Índice
 
-Os ADRs abaixo foram elaborados ou revisados entre 2026-11-28 e 2026-12-02. Quando a data explícita da decisão não existe, registra-se a data do primeiro commit que a implementou; eventuais lacunas de motivação ou comparação ficam marcadas como pendentes, sem invalidar decisões aprovadas.
-
 | Identificador | Decisão | Status | Data | Evidências |
 | --- | --- | --- | --- | --- |
-| [ADR-0001](0001-gerenciamento-local-de-credenciais.md) | Manter credenciais locais fora do versionamento | Accepted | 2025-08-28 | Motivação histórica pendente |
-| [ADR-0002](0002-escopo-minimo-da-aplicacao-rag.md) | Limitar a implementação ao RAG mínimo via CLI | Accepted | 2026-11-28 | Validada; sem pendências para a diretriz |
-| [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) | Padronizar ambiente e dependências com uv, preservando pip | Accepted | 2026-11-21; formalizada em 2026-11-24 | Comparação histórica de ferramentas pendente |
-| [ADR-0004](0004-provedor-e-modelos-gemini.md) | Usar Gemini para chat e embeddings | Accepted | 2026-11-28 | Comparação de candidatos e resultados reproduzíveis pendentes |
-| [ADR-0005](0005-persistencia-inicial-com-pgvector.md) | Usar PGVector do LangChain na persistência inicial | Accepted | 2026-12-01 | Schema real do banco pendente de inspeção |
-| [ADR-0006](0006-dimensao-e-busca-vetorial.md) | Fixar embeddings em 1.536 dimensões e iniciar com busca exata | Accepted | 2026-12-01 | Integração e benchmark do projeto pendentes |
-| [ADR-0007](0007-reingestao-por-substituicao-integral.md) | Substituir integralmente a collection em cada ingestão | Accepted | 2026-12-01 | Teste de reingestão e falhas pendente |
-| [ADR-0008](0008-adaptador-compartilhado-de-embeddings.md) | Centralizar o contrato de embeddings em adaptador próprio | Accepted | 2026-12-02 | Adaptador implementado; 17 testes e integração Gemini aprovados |
+| [ADR-0001](0001-gerenciamento-local-de-credenciais.md) | Manter credenciais locais fora do versionamento | Aceito | 2026-12-01 | Evidência de aprovação pendente |
+| [ADR-0002](0002-escopo-minimo-da-aplicacao-rag.md) | Limitar a implementação ao RAG mínimo via CLI | Aceito | 2026-12-01 | Validada pelo responsável |
+| [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) | Padronizar ambiente e dependências com uv, preservando pip | Aceito | 2026-12-01 | Evidência de aprovação pendente |
+| [ADR-0004](0004-provedor-e-modelos-gemini.md) | Usar Gemini para chat e embeddings | Aceito | 2026-12-01 | Evidência de aprovação pendente de identificação |
+| [ADR-0005](0005-persistencia-inicial-com-pgvector.md) | Usar PGVector do LangChain na persistência inicial | Aceito | 2026-12-01 | Validada pelo responsável; schema real pendente |
+| [ADR-0006](0006-dimensao-e-busca-vetorial.md) | Fixar embeddings em 1.536 dimensões e iniciar com busca exata | Aceito | 2026-12-01 | Validada pelo responsável; benchmark pendente |
+| [ADR-0007](0007-reingestao-por-substituicao-integral.md) | Substituir integralmente a collection em cada ingestão | Aceito | 2026-12-01 | Validada pelo responsável; teste de reingestão pendente |
+| [ADR-0008](0008-adaptador-compartilhado-de-embeddings.md) | Centralizar o contrato de embeddings em adaptador próprio | Aceito | 2026-12-05 | Aprovada pelo responsável; adaptador validado |
+
+Os status preexistentes dos ADRs 0001, 0003 e 0004 foram preservados na adequação documental; a aprovação rastreável precisa ser localizada ou ratificada. A data de implementação, isoladamente, não comprova aprovação nem a data efetiva da decisão.
 
 ## Como registrar uma decisão
 
-1. Escolha uma decisão arquitetural relevante e descreva uma decisão por ADR.
-2. Copie [`0000-template.md`](0000-template.md) para um novo arquivo.
-3. Use o próximo número sequencial disponível e um título curto em `kebab-case`, por exemplo: `0001-titulo-da-decisao.md`.
-4. Registre a data explícita da decisão; se ela não estiver documentada, use a data do primeiro commit que implementou a decisão e cite esse commit em “Referências e evidências”.
-5. Mantenha o status `Proposed` enquanto a decisão estiver em discussão. Use `Accepted` somente após aprovação explícita.
-6. Inclua as alternativas e os trade-offs realmente considerados; quando a decisão delimitar escopo ou excluir práticas, registre também “O que não fazer”. Não invente alternativas, evidências ou decisões; lacunas devem ser marcadas como pendentes de evidências.
-7. Atualize este índice sempre que um ADR for criado ou seu status mudar.
+1. Consulte a versão adotada do padrão e escolha uma decisão arquitetural relevante.
+2. Copie [`0000-template.md`](0000-template.md) para o próximo identificador disponível, no formato `NNNN-titulo-curto.md`, em kebab-case ASCII.
+3. Registre data e status conforme a origem da proposta ou decisão. Em retrospectivas, identifique aproximações, evidências e incertezas; não apresente a data de implementação como prova de aprovação.
+4. Use **Proposto** até haver aprovação rastreável por responsável competente. Distinga aprovação, implementação, validação e publicação.
+5. Acrescente critérios, alternativas realmente consideradas, limites, riscos, evidências e relações quando úteis. Não invente contexto, aprovação ou resultados.
+6. Atualize este índice e, quando necessário, as relações e a vigência dos registros envolvidos.
 
-## Numeração e nomes
+## Status e evolução
 
-- Use quatro dígitos, começando em `0001` para o primeiro ADR de decisão.
-- Numere conforme a sequência existente; não reutilize identificadores, mesmo que um ADR seja rejeitado ou substituído.
-- Use nomes de arquivo no formato `NNNN-titulo-em-kebab-case.md`.
-- O identificador `0000` é reservado ao template e não representa uma decisão.
-- `0001-titulo-da-decisao.md` é apenas um exemplo do padrão de nome; não é um ADR criado.
+- **Proposto:** proposta ainda não aceita.
+- **Aceito:** decisão autorizada no escopo e contexto de vigência definidos.
+- **Rejeitado:** proposta rejeitada por autoridade competente.
+- **Descontinuado:** decisão que não orienta novas implementações; explicitar eventuais restrições legadas.
+- **Substituído:** decisão integralmente substituída por ADR aceito.
 
-## Status
-
-- **Proposed:** decisão em discussão; ainda não aprovada.
-- **Accepted:** decisão aprovada e vigente.
-- **Rejected:** alternativa ou proposta avaliada e rejeitada.
-- **Deprecated:** decisão que deixou de ser recomendada, mas não foi formalmente substituída.
-- **Superseded:** decisão substituída por outro ADR.
-
-## Preservação do histórico
-
-Um ADR aceito registra o contexto e a decisão daquele momento. Não o reescreva para acomodar uma decisão posterior. Registre a nova decisão em outro ADR, indique que ela substitui a anterior e atualize o status e os links deste índice sem alterar o conteúdo histórico do ADR aceito.
-
-## Escopo documental
-
-Este diretório contém somente registros formais de decisões arquiteturais do projeto. Use ADRs para registrar decisões e suas consequências, não como histórico cronológico de atividades.
+Preserve o significado histórico de decisões aceitas. Mudanças materiais exigem novo ADR. Substituições integrais ou parciais exigem relações recíprocas; nas parciais, indique o recorte substituído e o que permanece vigente. Correções documentais e notas datadas seguem as condições da norma adotada.
 
 ## Segurança
 
 Não registre chaves, tokens, senhas, credenciais, valores de arquivos `.env` ou conteúdo confidencial. Referencie apenas documentação e evidências que possam ser compartilhadas com segurança.
-
-## Referência
-
-Michael Nygard, [Documenting Architecture Decisions](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions).

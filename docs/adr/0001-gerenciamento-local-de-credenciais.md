@@ -1,12 +1,13 @@
 # ADR-0001: Manter credenciais locais fora do versionamento
 
-- **Data da decisão:** 2025-08-28 (data do primeiro commit que implementou a exclusão de `.env`, `c73f361`; a data da deliberação não está registrada).
-- **Elaborado retrospectivamente em:** 2026-11-28
-- **Status:** Accepted
+- **Status:** Aceito
+- **Data:** 2026-12-01
 
-## Contexto e problema
+## Contexto
 
 A aplicação usa configuração local para conectar-se a serviços externos. O repositório de referência já continha um `.env.example`, dependência `python-dotenv` e exclusão de `.env` pelo `.gitignore`. A documentação do fork passou a instruir explicitamente que o arquivo local não seja versionado e que chaves de API não sejam compartilhadas.
+
+O registro foi elaborado retrospectivamente em 2026-11-28. A evidência de aprovação permanece pendente de confirmação.
 
 ## Requisitos e critérios de decisão
 
@@ -24,7 +25,7 @@ A aplicação usa configuração local para conectar-se a serviços externos. O 
 | --- | --- | --- | --- |
 | Alternativas históricas de gerenciamento | Pendente de evidências | Pendente de evidências | A comparação original não pode ser reconstruída sem especulação |
 
-## Decisão adotada
+## Decisão
 
 Manter `.env` como configuração local ignorada pelo Git, fornecer `.env.example` sem valores secretos e orientar que credenciais não sejam versionadas nem compartilhadas.
 
@@ -36,7 +37,7 @@ Manter `.env` como configuração local ignorada pelo Git, fornecer `.env.exampl
 
 ## Justificativa
 
-A regra está explícita na documentação atual do projeto, e o `.gitignore` já a implementava no commit `c73f361`. A data usada neste ADR é a do primeiro commit de implementação, não uma data deliberativa confirmada. A motivação histórica original não foi recuperada; este ADR não atribui justificativas além do objetivo documentado de não versionar credenciais.
+A regra está explícita na documentação atual do projeto, e o `.gitignore` já a implementava no commit `c73f361`. A motivação histórica original não foi recuperada; este ADR não atribui justificativas além do objetivo documentado de não versionar credenciais.
 
 ## Consequências
 
@@ -70,5 +71,5 @@ A regra está explícita na documentação atual do projeto, e o `.gitignore` j�
 
 ## ADRs relacionados
 
-- [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) — gerenciamento do ambiente e das dependências.
-- [ADR-0004](0004-provedor-e-modelos-gemini.md) — provedor e modelos que usam configuração local.
+- Relaciona-se com [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) — gerenciamento do ambiente e das dependências.
+- Relaciona-se com [ADR-0004](0004-provedor-e-modelos-gemini.md) — provedor e modelos que usam configuração local.

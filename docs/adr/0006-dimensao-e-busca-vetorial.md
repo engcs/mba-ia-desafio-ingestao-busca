@@ -1,12 +1,13 @@
 # ADR-0006: Fixar embeddings em 1.536 dimensões e iniciar com busca exata
 
-- **Data da decisão:** 2026-12-01
-- **Validação:** Validada pelo responsável pelo projeto em 2026-12-01
-- **Status:** Accepted
+- **Status:** Aceito
+- **Data:** 2026-12-01
 
-## Contexto e problema
+## Contexto
 
 O projeto selecionou `gemini-embedding-001` no ADR-0004. O modelo produz 3.072 dimensões por padrão e permite solicitar dimensões menores. É necessário fixar a dimensão persistida, a métrica de comparação e o uso — ou não — de índices aproximados no MVP.
+
+Decisão validada pelo responsável pelo projeto em 2026-12-01.
 
 ## Requisitos e critérios de decisão
 
@@ -32,7 +33,7 @@ O projeto selecionou `gemini-embedding-001` no ADR-0004. O modelo produz 3.072 d
 | Busca exata por cosseno | É o comportamento inicial do pgVector sem índice vetorial aproximado | O custo de consulta pode aumentar com o volume de vetores | Adotada inicialmente |
 | HNSW ou IVFFlat | Podem reduzir o custo de busca em coleções maiores | Requerem configuração, espaço ou ajuste de parâmetros e validação de recall; não há benchmark do projeto | Adiados |
 
-## Decisão adotada
+## Decisão
 
 - Gerar embeddings com `gemini-embedding-001`, solicitando `output_dimensionality=1536`.
 - Normalizar manualmente em L2 cada embedding de documento e cada embedding de consulta antes de persistir ou pesquisar, conforme a orientação do provedor para dimensões diferentes de 3.072 nesse modelo.
@@ -89,6 +90,6 @@ Não existe benchmark do projeto que demonstre superioridade de 1.536 sobre 768,
 
 ## ADRs relacionados
 
-- [ADR-0004](0004-provedor-e-modelos-gemini.md) — seleciona `gemini-embedding-001`.
-- [ADR-0005](0005-persistencia-inicial-com-pgvector.md) — seleciona PGVector para persistência.
-- [ADR-0007](0007-reingestao-por-substituicao-integral.md) — define a substituição da collection.
+- Relaciona-se com [ADR-0004](0004-provedor-e-modelos-gemini.md) — seleciona `gemini-embedding-001`.
+- Relaciona-se com [ADR-0005](0005-persistencia-inicial-com-pgvector.md) — seleciona PGVector para persistência.
+- Relaciona-se com [ADR-0007](0007-reingestao-por-substituicao-integral.md) — define a substituição da collection.

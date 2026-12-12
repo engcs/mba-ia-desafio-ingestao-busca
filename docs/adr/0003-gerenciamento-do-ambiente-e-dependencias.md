@@ -1,12 +1,13 @@
 # ADR-0003: Padronizar ambiente e dependências com uv, preservando pip
 
-- **Data da decisão:** 2026-11-21 (primeira recomendação documentada); formalizada em configuração e documentação em 2026-11-24.
-- **Elaborado retrospectivamente em:** 2026-11-28
-- **Status:** Accepted
+- **Status:** Aceito
+- **Data:** 2026-12-01
 
-## Contexto e problema
+## Contexto
 
 O baseline do desafio documentava a criação de um ambiente virtual e a instalação por `pip` a partir de `requirements.txt`, sem fixar uma versão específica de Python. Em 2026-11-21, o README do projeto passou a recomendar `uv` e Python 3.11.14, mantendo `pip` como alternativa. Em 2026-11-24, o projeto passou a declarar dependências diretas em `pyproject.toml`, fixar a resolução em `uv.lock` e gerar `requirements.txt` para manter essa alternativa.
+
+O registro foi elaborado retrospectivamente em 2026-11-28. A evidência de aprovação permanece pendente de confirmação.
 
 ## Requisitos e critérios de decisão
 
@@ -26,7 +27,7 @@ O fluxo original `pip + venv` com `requirements.txt` é comprovado pelo baseline
 | `pip + venv` com `requirements.txt` | Continua disponível como alternativa; compatível com instruções do baseline | O arquivo exportado precisa ser regenerado quando a resolução mudar | Mantido como alternativa |
 | `uv` com `pyproject.toml` e `uv.lock` | Declara dependências diretas e fixa a resolução; `uv sync --locked` verifica divergência entre projeto e lockfile | Exige manter o lockfile e regenerar o arquivo exportado para `pip` | Fluxo recomendado no README |
 
-## Decisão adotada
+## Decisão
 
 Usar Python 3.11.14; recomendar `uv` com `pyproject.toml` e `uv.lock` como fluxo principal; manter `pip + venv` usando `requirements.txt` exportado do lockfile como alternativa.
 
@@ -74,4 +75,4 @@ O README passou a recomendar `uv` em 2026-11-21, mantendo `pip + venv` como alte
 
 ## ADRs relacionados
 
-- [ADR-0004](0004-provedor-e-modelos-gemini.md) — inclui a versão do adaptador Google entre as dependências fixadas.
+- Relaciona-se com [ADR-0004](0004-provedor-e-modelos-gemini.md) — inclui a versão do adaptador Google entre as dependências fixadas.

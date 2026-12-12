@@ -1,12 +1,13 @@
 # ADR-0008: Centralizar o contrato de embeddings em adaptador próprio
 
-- **Data da decisão:** 2026-12-02
-- **Validação:** Aprovada pelo responsável pelo projeto em 2026-12-02
-- **Status:** Accepted
+- **Status:** Aceito
+- **Data:** 2026-12-05
 
-## Contexto e problema
+## Contexto
 
 O projeto fixou `langchain-google-genai==2.1.9`, `gemini-embedding-001` e 1.536 dimensões, conforme os ADRs 0004 e 0006. A ingestão e a consulta precisam aplicar os mesmos parâmetros vetoriais, embora o LangChain PGVector invoque apenas `embed_documents(texts)` e `embed_query(text)` pela interface padrão.
+
+Decisão aprovada pelo responsável pelo projeto em 2026-12-02.
 
 A inspeção do código-fonte instalado da versão 2.1.9 confirmou que:
 
@@ -42,7 +43,7 @@ O PGVector de `langchain-postgres==0.0.15` chama `embedding_function.embed_docum
 | Atualizar dependências | Pode incorporar correções upstream e reduzir manutenção própria | Não há necessidade comprovada de atualização; exige revalidar compatibilidade e lockfile, e não garante por si só o contrato de normalização | Não adotada neste momento |
 | SDK Google direto | Dá controle direto sobre os requests específicos do provedor | Abandona a integração LangChain já fixada, aumenta o acoplamento ao SDK e exige adaptar respostas e erros | Não adotada |
 
-## Decisão adotada
+## Decisão
 
 Implementar `src/embeddings.py` com um adaptador próprio por composição. O componente implementará `langchain_core.embeddings.Embeddings` e encapsulará `GoogleGenerativeAIEmbeddings`.
 
@@ -114,7 +115,7 @@ Normalizar é uma operação local determinística, não consome outra chamada �
 
 ## ADRs relacionados
 
-- [ADR-0004](0004-provedor-e-modelos-gemini.md) — seleciona Google Gemini e os modelos.
-- [ADR-0005](0005-persistencia-inicial-com-pgvector.md) — seleciona LangChain PGVector como persistência A do MVP; Psycopg/SQL permanece evolução futura.
-- [ADR-0006](0006-dimensao-e-busca-vetorial.md) — define dimensão 1.536, normalização L2 e busca por cosseno.
-- [ADR-0007](0007-reingestao-por-substituicao-integral.md) — define o ciclo de vida da collection dedicada.
+- Relaciona-se com [ADR-0004](0004-provedor-e-modelos-gemini.md) — seleciona Google Gemini e os modelos.
+- Relaciona-se com [ADR-0005](0005-persistencia-inicial-com-pgvector.md) — seleciona LangChain PGVector como persistência A do MVP; Psycopg/SQL permanece evolução futura.
+- Relaciona-se com [ADR-0006](0006-dimensao-e-busca-vetorial.md) — define dimensão 1.536, normalização L2 e busca por cosseno.
+- Relaciona-se com [ADR-0007](0007-reingestao-por-substituicao-integral.md) — define o ciclo de vida da collection dedicada.

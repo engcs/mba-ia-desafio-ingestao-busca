@@ -1,12 +1,13 @@
 # ADR-0007: Substituir integralmente a collection em cada ingestão
 
-- **Data da decisão:** 2026-12-01
-- **Validação:** Validada pelo responsável pelo projeto em 2026-12-01
-- **Status:** Accepted
+- **Status:** Aceito
+- **Data:** 2026-12-01
 
-## Contexto e problema
+## Contexto
 
 O MVP precisa definir o que acontece quando o mesmo PDF é ingerido novamente. O fluxo usa uma collection dedicada ao projeto e a integração `PGVector` fixada no ADR-0005.
+
+Decisão validada pelo responsável pelo projeto em 2026-12-01.
 
 ## Requisitos e critérios de decisão
 
@@ -27,7 +28,7 @@ O MVP precisa definir o que acontece quando o mesmo PDF é ingerido novamente. O
 | Substituição integral | Reexecuções não acumulam chunks antigos; não exige deduplicação nem comparação de conteúdo | Exclui os vetores anteriores e não oferece troca atômica; uma falha posterior à exclusão pode deixar a collection ausente ou vazia; escritas em múltiplas transações poderiam deixá-la incompleta | Adotada para o MVP |
 | Ingestão incremental | Pode evitar recalcular e persistir conteúdo inalterado | Exige identidade estável, detecção de mudanças, remoção de chunks obsoletos e tratamento de duplicatas | Fora do escopo atual |
 
-## Decisão adotada
+## Decisão
 
 Cada ingestão completa substituirá o conteúdo da collection dedicada `PG_VECTOR_COLLECTION_NAME`. A execução não manterá dados incrementais: os chunks e vetores da ingestão anterior serão descartados.
 
@@ -81,6 +82,6 @@ A substituição integral satisfaz o fluxo de um PDF e uma collection dedicada s
 
 ## ADRs relacionados
 
-- [ADR-0002](0002-escopo-minimo-da-aplicacao-rag.md) — limita o escopo do MVP.
-- [ADR-0005](0005-persistencia-inicial-com-pgvector.md) — seleciona PGVector.
-- [ADR-0006](0006-dimensao-e-busca-vetorial.md) — fixa a dimensão dos vetores.
+- Relaciona-se com [ADR-0002](0002-escopo-minimo-da-aplicacao-rag.md) — limita o escopo do MVP.
+- Relaciona-se com [ADR-0005](0005-persistencia-inicial-com-pgvector.md) — seleciona PGVector.
+- Relaciona-se com [ADR-0006](0006-dimensao-e-busca-vetorial.md) — fixa a dimensão dos vetores.

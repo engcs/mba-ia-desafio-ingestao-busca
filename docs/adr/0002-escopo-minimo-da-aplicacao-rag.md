@@ -1,13 +1,13 @@
 # ADR-0002: Limitar a implementação ao RAG mínimo via CLI
 
-- **Data da decisão:** 2026-11-28
-- **Validação:** Validada pelo responsável pelo projeto em 2026-11-28
-- **Elaborado retrospectivamente em:** 2026-11-28
-- **Status:** Accepted
+- **Status:** Aceito
+- **Data:** 2026-12-01
 
-## Contexto e problema
+## Contexto
 
 O desafio define um fluxo de ingestão de PDF, busca semântica e interação via CLI, usando Python, LangChain, PostgreSQL e pgVector. A implementação deve atender a esse contrato sem incorporar componentes ou capacidades que não sejam exigidos ou justificados por uma necessidade concreta do projeto.
+
+Registro elaborado retrospectivamente e validado pelo responsável pelo projeto em 2026-11-28.
 
 ## Requisitos e critérios de decisão
 
@@ -28,7 +28,7 @@ A alternativa adotada é a implementação direta do fluxo exigido via CLI. Inte
 | RAG mínimo via CLI | Atende ao fluxo e à interface requeridos; mantém os componentes alinhados ao objetivo do desafio | Não oferece interfaces ou capacidades além das requeridas | Adotada |
 | Acrescentar web/API, agentes, LangGraph ou orquestração adicional | Benefício específico não requerido pelo desafio | Acrescenta escopo e componentes sem necessidade demonstrada | Fora do escopo até que surja requisito ou justificativa aprovada |
 
-## Decisão adotada
+## Decisão
 
 A implementação deverá permanecer limitada ao fluxo mínimo de RAG via CLI:
 
@@ -82,5 +82,5 @@ O README do desafio já define a interface, a stack e o comportamento funcional 
 
 ## ADRs relacionados
 
-- [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) — gerenciamento do ambiente usado para implementar o fluxo.
-- [ADR-0004](0004-provedor-e-modelos-gemini.md) — modelos selecionados para o fluxo RAG.
+- Relaciona-se com [ADR-0003](0003-gerenciamento-do-ambiente-e-dependencias.md) — gerenciamento do ambiente usado para implementar o fluxo.
+- Relaciona-se com [ADR-0004](0004-provedor-e-modelos-gemini.md) — modelos selecionados para o fluxo RAG.

@@ -1,12 +1,13 @@
 # ADR-0005: Usar PGVector do LangChain na persistência inicial
 
-- **Data da decisão:** 2026-12-01
-- **Validação:** Validada pelo responsável pelo projeto em 2026-12-01
-- **Status:** Accepted
+- **Status:** Aceito
+- **Data:** 2026-12-01
 
-## Contexto e problema
+## Contexto
 
 O desafio exige PostgreSQL com pgVector, e o projeto já fixa `langchain-postgres==0.0.15`. É necessário escolher entre usar a integração de vector store do LangChain ou implementar diretamente o acesso e o schema com Psycopg/SQL.
+
+Decisão validada pelo responsável pelo projeto em 2026-12-01.
 
 ## Requisitos e critérios de decisão
 
@@ -27,7 +28,7 @@ O desafio exige PostgreSQL com pgVector, e o projeto já fixa `langchain-postgre
 | `PGVector` do LangChain | Atende à stack do desafio e fornece a integração com documentos, embeddings e consultas | O schema e o ciclo de vida ficam condicionados à implementação e à versão do pacote; o mapeamento precisa ser verificado no banco | Adotada para o MVP |
 | Persistência própria com Psycopg/SQL | Controle direto das instruções SQL e do schema | Exige implementar e manter persistência, consultas e integração vetorial além do fluxo mínimo | Evolução possível, fora da implementação inicial |
 
-## Decisão adotada
+## Decisão
 
 O MVP utilizará `PGVector` de `langchain-postgres==0.0.15` para persistir e recuperar chunks no PostgreSQL com pgVector. A collection será dedicada ao projeto e identificada pela configuração `PG_VECTOR_COLLECTION_NAME`.
 
@@ -77,7 +78,7 @@ O contrato lógico e o mapeamento ORM esperado estão descritos em [`docs/contra
 
 ## ADRs relacionados
 
-- [ADR-0002](0002-escopo-minimo-da-aplicacao-rag.md) — limita o projeto ao fluxo mínimo de RAG via CLI.
-- [ADR-0004](0004-provedor-e-modelos-gemini.md) — seleciona os modelos Gemini.
-- [ADR-0006](0006-dimensao-e-busca-vetorial.md) — define dimensão, normalização e busca vetorial.
-- [ADR-0007](0007-reingestao-por-substituicao-integral.md) — define o ciclo de vida da collection.
+- Relaciona-se com [ADR-0002](0002-escopo-minimo-da-aplicacao-rag.md) — limita o projeto ao fluxo mínimo de RAG via CLI.
+- Relaciona-se com [ADR-0004](0004-provedor-e-modelos-gemini.md) — seleciona os modelos Gemini.
+- Relaciona-se com [ADR-0006](0006-dimensao-e-busca-vetorial.md) — define dimensão, normalização e busca vetorial.
+- Relaciona-se com [ADR-0007](0007-reingestao-por-substituicao-integral.md) — define o ciclo de vida da collection.
