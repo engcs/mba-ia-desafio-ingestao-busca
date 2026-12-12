@@ -260,7 +260,17 @@ O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser d
 
    O comando não chama Gemini. Antes de gravar, valida o arquivo e o destino em transação somente de leitura; em terminal interativo, exibe quantos vetores da collection configurada serão removidos e exige confirmação `[S/N]`. A substituição integral segue o ADR-0007 e atinge somente `PG_VECTOR_COLLECTION_NAME`; não apaga o banco, outras collections ou volumes. Depois da carga, compara contagem, textos, metadados, dimensões e vetores persistidos com o snapshot. Falha durante a substituição pode deixar a collection configurada vazia; a operação não é atômica.
 
-> **Validação automatizada da inspeção e ingestão:** 81 testes de ingestão e 99 testes totais passaram. Para executá-los sem chamadas externas:
+#### Fluxo automático completo
+
+Depois de configurar o PDF, Gemini e PostgreSQL e iniciar o banco, use a seleção explícita:
+
+```console
+uv run --locked python src/ingest.py --automatic
+```
+
+Esse modo não solicita confirmação interativa: escolher `--automatic` autoriza o fluxo completo. Ele gera e valida os relatórios de extração e chunks, verifica o PostgreSQL e a collection em modo somente de leitura antes de chamar o Gemini, respeita o limite estimado de tokens, grava um novo snapshot UTC e substitui somente a collection configurada. Antes da escrita, o destino é verificado novamente; ao final, contagem, textos, metadados, dimensões e vetores são comparados com o snapshot. Não use esse modo para apenas inspecionar ou gerar um snapshot sem persistência. A substituição não é atômica; uma falha após a exclusão pode deixar a collection vazia. O modo foi coberto por testes simulados; nenhuma execução automática real foi feita nesta etapa.
+
+> **Validação automatizada da inspeção e ingestão:** 84 testes de ingestão e 102 testes totais passaram. Para executá-los sem chamadas externas:
 >
 > ```console
 > uv run --locked python -m unittest discover -s tests -p "test_ingest.py" -v
@@ -268,7 +278,7 @@ O modo de inspeção e a prévia local exigem somente `PDF_PATH`, que pode ser d
 >
 > Os testes simulam `load_dotenv`, `PyPDFLoader`, o provedor de embeddings e o PostgreSQL; usam arquivos temporários e não leem o `.env` local nem chamam Gemini. Em validação real, o snapshot `ingest/document.embeddings.20261212T212751.922329Z.json` foi carregado duas vezes no banco `rag`: 67 embeddings foram confirmados tanto na carga inicial quanto na reingestão. O schema foi conferido (`vector(1536)` e `jsonb`); não houve chamada Gemini durante a persistência. A verificação de escrita comparou textos, metadados, dimensões e vetores com o snapshot.
 >
-> **Estado da implementação:** inspeção, prévia de chunks, simulação, geração supervisionada com snapshot JSON e persistência supervisionada do snapshot via `--persist-snapshot` estão implementadas. Busca, chat, modo automático e validação ponta a ponta permanecem pendentes.
+> **Estado da implementação:** inspeção, prévia de chunks, simulação, geração supervisionada com snapshot JSON, persistência supervisionada via `--persist-snapshot` e fluxo automático estão implementados. Busca, chat e validação ponta a ponta permanecem pendentes.
 
 ## Decisões arquiteturais
 
