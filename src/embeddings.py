@@ -31,6 +31,11 @@ class EmbeddingProviderError(RuntimeError):
     """Falha ao solicitar embeddings ao provedor."""
 
 
+def estimate_gemini_embedding_tokens(text: str) -> int:
+    """Estima tokens com a heurística de batching do SDK Gemini fixado."""
+    return 2 * len(GoogleGenerativeAIEmbeddings._split_by_punctuation(text))
+
+
 def _format_provider_diagnostic(error: Exception) -> str:
     """Formata a cadeia completa de exceções, ocultando apenas credenciais."""
     diagnostic = "".join(traceback.format_exception(error))

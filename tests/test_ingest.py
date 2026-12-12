@@ -15,6 +15,7 @@ from src.embeddings import (
     GeminiEmbeddings,
 )
 from src.ingest import (
+    DEFAULT_GOOGLE_EMBEDDING_TPM_LIMIT,
     IngestionPreconditionError,
     MarkdownExportError,
     PDFChunkingError,
@@ -34,6 +35,7 @@ from src.ingest import (
     embed_approved_chunks,
     export_chunks_markdown,
     export_pages_markdown,
+    get_google_embedding_tpm_limit,
     inspect_pdf,
     ingest_pdf,
     main,
@@ -208,6 +210,62 @@ class IngestPreconditionTests(unittest.TestCase):
                 {"DATABASE_URL", "PG_VECTOR_COLLECTION_NAME"}
             )
         )
+
+    def test_google_embedding_tpm_limit_defaults_to_25000(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                get_google_embedding_tpm_limit(),
+                DEFAULT_GOOGLE_EMBEDDING_TPM_LIMIT,
+            )
+
+    def test_google_embedding_tpm_limit_reads_environment_override(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"GOOGLE_EMBEDDING_TPM_LIMIT": "18000"},
+            clear=True,
+        ):
+            self.assertEqual(get_google_embedding_tpm_limit(), 18_000)
+
+    def test_supervised_rejects_invalid_google_embedding_tpm_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            pdf_path.write_bytes(b"")
+            environment = {
+                **self.environment(str(pdf_path)),
+                "GOOGLE_EMBEDDING_TPM_LIMIT": "twenty-five-thousand",
+            }
+
+            with (
+                patch.dict(os.environ, environment, clear=True),
+                patch("src.ingest.load_dotenv"),
+            ):
+                with self.assertRaisesRegex(
+                    IngestionPreconditionError,
+                    "GOOGLE_EMBEDDING_TPM_LIMIT",
+                ):
+                    validate_supervised_preconditions()
+
+    def test_supervised_rejects_nonpositive_google_embedding_tpm_limit(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "document.pdf"
+            pdf_path.write_bytes(b"")
+            for value in ("0", "-1"):
+                with self.subTest(value=value):
+                    environment = {
+                        **self.environment(str(pdf_path)),
+                        "GOOGLE_EMBEDDING_TPM_LIMIT": value,
+                    }
+                    with (
+                        patch.dict(os.environ, environment, clear=True),
+                        patch("src.ingest.load_dotenv"),
+                    ):
+                        with self.assertRaisesRegex(
+                            IngestionPreconditionError,
+                            "GOOGLE_EMBEDDING_TPM_LIMIT",
+                        ):
+                            validate_supervised_preconditions()
 
     def test_supervised_missing_configuration_reports_names_not_values(self) -> None:
         environment = {
@@ -1084,6 +1142,104 @@ class SupervisedEmbeddingAdapterTests(unittest.TestCase):
         self.assertTrue(
             all(len(vector) == OUTPUT_DIMENSIONALITY for vector in vectors)
         )
+
+    def test_token_budget_batches_chunks_and_waits_for_rolling_window(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            now = [0.0]
+            waits: list[float] = []
+            calls: list[tuple[float, list[str]]] = []
+            client = MagicMock()
+
+            def embed_documents(texts: list[str]) -> list[list[float]]:
+                calls.append((now[0], list(texts)))
+                return [
+                    [1.0] if text == "Primeiro texto." else [2.0]
+                    for text in texts
+                ]
+
+            def sleep(seconds: float) -> None:
+                waits.append(seconds)
+                now[0] += seconds
+
+            client.embed_documents.side_effect = embed_documents
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="s"),
+                redirect_stdout(StringIO()),
+            ):
+                vectors = embed_approved_chunks(
+                    preview,
+                    lambda: client,
+                    token_budget_per_minute=25_000,
+                    token_estimator=lambda text: (
+                        15_000 if text == "Primeiro texto." else 12_000
+                    ),
+                    clock=lambda: now[0],
+                    sleeper=sleep,
+                )
+
+        self.assertEqual(
+            [texts for _, texts in calls],
+            [["Primeiro texto."], ["Segundo texto."]],
+        )
+        self.assertEqual([timestamp for timestamp, _ in calls], [0.0, 61.0])
+        self.assertEqual(waits, [61.0])
+        self.assertEqual(vectors, [[1.0], [2.0]])
+
+    def test_token_budget_groups_fit_without_wait_and_preserve_order(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            now = [0.0]
+            client = MagicMock()
+            client.embed_documents.side_effect = lambda texts: [
+                [float(index)] for index, _ in enumerate(texts)
+            ]
+            sleeper = MagicMock()
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="s"),
+                redirect_stdout(StringIO()),
+            ):
+                vectors = embed_approved_chunks(
+                    preview,
+                    lambda: client,
+                    token_budget_per_minute=25_000,
+                    token_estimator=lambda _: 12_000,
+                    clock=lambda: now[0],
+                    sleeper=sleeper,
+                )
+
+        client.embed_documents.assert_called_once_with(
+            ["Primeiro texto.", "Segundo texto."]
+        )
+        sleeper.assert_not_called()
+        self.assertEqual(vectors, [[0.0], [1.0]])
+
+    def test_single_chunk_over_budget_fails_before_approval_or_provider(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            preview = self.preview(directory)
+            factory = MagicMock()
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input") as prompt,
+            ):
+                with self.assertRaisesRegex(
+                    SupervisedIngestionError,
+                    "excede o orçamento configurado",
+                ):
+                    embed_approved_chunks(
+                        preview,
+                        factory,
+                        token_budget_per_minute=10,
+                        token_estimator=lambda _: 11,
+                    )
+            prompt.assert_not_called()
+            factory.assert_not_called()
 
     def test_refusal_or_cancel_does_not_create_adapter(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

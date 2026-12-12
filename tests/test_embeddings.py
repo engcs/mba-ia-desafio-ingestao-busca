@@ -16,6 +16,7 @@ from src.embeddings import (
     QUERY_TASK_TYPE,
     EmbeddingProviderError,
     GeminiEmbeddings,
+    estimate_gemini_embedding_tokens,
 )
 
 
@@ -38,6 +39,17 @@ class GeminiEmbeddingsTests(unittest.TestCase):
     def test_implements_langchain_embeddings_interface(self) -> None:
         self.assertIsInstance(self.embeddings, Embeddings)
         self.assertTrue(math.isclose(NORMALIZED_NORM_TOLERANCE, 1e-12))
+
+    def test_token_estimate_matches_the_pinned_sdk_batching_heuristic(self) -> None:
+        text = "Texto com pontuação, números 123 e espaços."
+
+        self.assertEqual(
+            estimate_gemini_embedding_tokens(text),
+            2
+            * len(
+                GoogleGenerativeAIEmbeddings._split_by_punctuation(text)
+            ),
+        )
 
     @patch.dict(os.environ, {"GOOGLE_EMBEDDING_MODEL": "gemini-test-model"})
     @patch("src.embeddings.load_dotenv")

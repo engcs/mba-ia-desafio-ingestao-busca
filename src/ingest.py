@@ -2,6 +2,8 @@ import argparse
 import os
 import re
 import sys
+import time
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +17,11 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 150
 MARKDOWN_OUTPUT_DIR = Path(__file__).resolve().parent.parent / "ingest"
+GOOGLE_EMBEDDING_TPM_LIMIT_ENV = "GOOGLE_EMBEDDING_TPM_LIMIT"
+DEFAULT_GOOGLE_EMBEDDING_TPM_LIMIT = 25_000
+GOOGLE_EMBEDDING_TPM_WINDOW_SECONDS = 60.0
+GOOGLE_EMBEDDING_TPM_SAFETY_SECONDS = 1.0
+GOOGLE_EMBEDDING_MAX_BATCH_SIZE = 100
 
 REQUIRED_INGEST_ENV_VARS = (
     "PDF_PATH",
@@ -118,6 +125,7 @@ def validate_ingest_preconditions() -> Path:
             + ", ".join(missing)
         )
 
+    get_google_embedding_tpm_limit()
     return _validate_pdf_file(os.environ["PDF_PATH"])
 
 
@@ -136,7 +144,26 @@ def validate_supervised_preconditions() -> Path:
             + ", ".join(missing)
         )
 
+    get_google_embedding_tpm_limit()
     return _validate_pdf_file(os.environ["PDF_PATH"])
+
+
+def get_google_embedding_tpm_limit() -> int:
+    """Retorna o limite local configurado ou 25 mil tokens estimados/minuto."""
+    raw_limit = os.getenv(GOOGLE_EMBEDDING_TPM_LIMIT_ENV)
+    if raw_limit is None or not raw_limit.strip():
+        return DEFAULT_GOOGLE_EMBEDDING_TPM_LIMIT
+    try:
+        limit = int(raw_limit)
+    except ValueError:
+        raise IngestionPreconditionError(
+            f"{GOOGLE_EMBEDDING_TPM_LIMIT_ENV} deve ser um inteiro positivo."
+        ) from None
+    if limit <= 0:
+        raise IngestionPreconditionError(
+            f"{GOOGLE_EMBEDDING_TPM_LIMIT_ENV} deve ser um inteiro positivo."
+        )
+    return limit
 
 
 def validate_inspection_preconditions() -> Path:
@@ -646,19 +673,179 @@ def _approve_supervised_chunks(prompt: str) -> None:
         print("Resposta inválida; informe S ou N.")
 
 
+def _batch_texts_by_token_budget(
+    texts: Sequence[str],
+    token_budget: int,
+    token_estimator: Callable[[str], int],
+) -> list[tuple[list[str], int]]:
+    """Agrupa textos sem ultrapassar o orçamento estimado de uma janela."""
+    if token_budget <= 0:
+        raise SupervisedIngestionError(
+            f"{GOOGLE_EMBEDDING_TPM_LIMIT_ENV} deve ser positivo."
+        )
+
+    batches: list[tuple[list[str], int]] = []
+    current_texts: list[str] = []
+    current_tokens = 0
+    for index, text in enumerate(texts):
+        estimated_tokens = token_estimator(text)
+        if (
+            isinstance(estimated_tokens, bool)
+            or not isinstance(estimated_tokens, int)
+            or estimated_tokens < 0
+        ):
+            raise SupervisedIngestionError(
+                "A estimativa local de tokens retornou um valor inválido."
+            )
+        if estimated_tokens > token_budget:
+            raise SupervisedIngestionError(
+                f"O chunk {index} excede o orçamento configurado de "
+                f"{token_budget} tokens estimados por minuto."
+            )
+
+        if current_texts and (
+            current_tokens + estimated_tokens > token_budget
+            or len(current_texts) >= GOOGLE_EMBEDDING_MAX_BATCH_SIZE
+        ):
+            batches.append((current_texts, current_tokens))
+            current_texts = []
+            current_tokens = 0
+
+        current_texts.append(text)
+        current_tokens += estimated_tokens
+
+    if current_texts:
+        batches.append((current_texts, current_tokens))
+    return batches
+
+
+class _RollingTokenBudget:
+    """Limita envios sequenciais usando estimativas numa janela móvel."""
+
+    def __init__(
+        self,
+        tokens_per_minute: int,
+        *,
+        clock: Callable[[], float] | None = None,
+        sleeper: Callable[[float], None] | None = None,
+    ) -> None:
+        self._tokens_per_minute = tokens_per_minute
+        self._clock = clock or time.monotonic
+        self._sleeper = sleeper or time.sleep
+        self._window_seconds = (
+            GOOGLE_EMBEDDING_TPM_WINDOW_SECONDS
+            + GOOGLE_EMBEDDING_TPM_SAFETY_SECONDS
+        )
+        self._completed_batches: deque[tuple[float, int]] = deque()
+
+    def wait_for_capacity(self, estimated_tokens: int) -> None:
+        """Espera até que o próximo grupo caiba no orçamento da janela."""
+        while True:
+            now = self._clock()
+            while (
+                self._completed_batches
+                and now - self._completed_batches[0][0] >= self._window_seconds
+            ):
+                self._completed_batches.popleft()
+
+            used_tokens = sum(
+                token_count
+                for _, token_count in self._completed_batches
+            )
+            if used_tokens + estimated_tokens <= self._tokens_per_minute:
+                return
+
+            earliest_completion = self._completed_batches[0][0]
+            wait_seconds = max(
+                earliest_completion + self._window_seconds - now,
+                0.0,
+            )
+            print(
+                "Limite local de embeddings: aguardando "
+                f"{wait_seconds:.1f}s para manter o envio abaixo de "
+                f"{self._tokens_per_minute} tokens estimados por minuto."
+            )
+            self._sleeper(wait_seconds)
+
+    def record_completed_batch(self, estimated_tokens: int) -> None:
+        """Reserva conservadoramente o uso após a chamada do provedor."""
+        self._completed_batches.append((self._clock(), estimated_tokens))
+
+
 def embed_approved_chunks(
     preview: PDFChunkPreviewResult,
     provider_factory: Callable[[], Embeddings],
     *,
     approval_target: str = "provedor",
+    token_budget_per_minute: int | None = None,
+    token_estimator: Callable[[str], int] | None = None,
+    clock: Callable[[], float] | None = None,
+    sleeper: Callable[[float], None] | None = None,
 ) -> list[list[float]]:
     """Gera vetores em memória após aprovação, usando os chunks da prévia."""
     texts = [span.document.page_content for span in preview.chunks]
+    batches: list[tuple[list[str], int]] | None = None
+    if token_budget_per_minute is not None:
+        if token_estimator is None:
+            raise ValueError(
+                "É necessário fornecer uma estimativa local de tokens."
+            )
+        batches = _batch_texts_by_token_budget(
+            texts,
+            token_budget_per_minute,
+            token_estimator,
+        )
+        total_estimated_tokens = sum(
+            estimated_tokens for _, estimated_tokens in batches
+        )
+        group_label = "grupo" if len(batches) == 1 else "grupos"
+        print(
+            "Plano de envio: "
+            f"{len(texts)} chunks, {total_estimated_tokens} tokens estimados, "
+            f"{len(batches)} {group_label} e limite de "
+            f"{token_budget_per_minute} tokens estimados por 60 segundos. "
+            "A estimativa não substitui a contagem do provedor."
+        )
+
+    approval_prompt = (
+        f"Aprovar o envio de {len(texts)} chunks para {approval_target}"
+    )
+    if token_budget_per_minute is not None:
+        approval_prompt += (
+            f" com teto de {token_budget_per_minute} tokens estimados/60s"
+        )
     _approve_supervised_chunks(
-        f"Aprovar o envio de {len(texts)} chunks para {approval_target}? [S/N]: "
+        f"{approval_prompt}? [S/N]: "
+    )
+
+    token_budget = (
+        _RollingTokenBudget(
+            token_budget_per_minute,
+            clock=clock,
+            sleeper=sleeper,
+        )
+        if token_budget_per_minute is not None
+        else None
     )
     try:
-        vectors = provider_factory().embed_documents(texts)
+        provider = provider_factory()
+        vectors: list[list[float]] = []
+        provider_batches = batches or [(texts, 0)]
+        for batch_texts, estimated_tokens in provider_batches:
+            if token_budget is not None:
+                token_budget.wait_for_capacity(estimated_tokens)
+            try:
+                batch_vectors = provider.embed_documents(batch_texts)
+            finally:
+                if token_budget is not None:
+                    token_budget.record_completed_batch(estimated_tokens)
+            if len(batch_vectors) != len(batch_texts):
+                raise ValueError(
+                    "Quantidade de embeddings divergente no grupo: "
+                    f"esperados {len(batch_texts)}, recebidos "
+                    f"{len(batch_vectors)}."
+                )
+            vectors.extend(batch_vectors)
     except Exception as error:
         raise SupervisedIngestionError(
             f"Falha ao gerar embeddings ({type(error).__name__})."
@@ -705,10 +892,17 @@ def run_supervised_ingestion(
     preview: PDFChunkPreviewResult,
 ) -> list[list[float]]:
     """Gera embeddings Gemini em memória após aprovação explícita."""
+    if __package__:
+        from .embeddings import estimate_gemini_embedding_tokens
+    else:
+        from embeddings import estimate_gemini_embedding_tokens
+
     return embed_approved_chunks(
         preview,
         _create_gemini_embeddings,
         approval_target="Google Gemini",
+        token_budget_per_minute=get_google_embedding_tpm_limit(),
+        token_estimator=estimate_gemini_embedding_tokens,
     )
 
 
@@ -823,11 +1017,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
         elif arguments.supervised:
             print(
-                "Modo supervisionado: revise os relatórios. Esta revisão não "
-                "conta tokens; o Gemini pode rejeitar entradas acima do limite. "
-                "Após a aprovação, todos os textos dos chunks serão enviados "
-                "ao Google Gemini; os vetores ficarão em memória e o "
-                "PostgreSQL não será acessado."
+                "Modo supervisionado: revise os relatórios. A prévia não mede "
+                "tokens; após a aprovação, a aplicação usará uma estimativa "
+                "local para limitar o ritmo dos envios ao Gemini. Os vetores "
+                "ficarão em memória e o PostgreSQL não será acessado."
             )
             try:
                 vectors = run_supervised_ingestion(result)
