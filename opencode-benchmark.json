@@ -1,0 +1,38 @@
+﻿[
+    {
+        "Cenario":  "Diretorio vazio",
+        "Execucao":  1,
+        "PrimeiroTexto_s":  3.53,
+        "TempoTotal_s":  3.55,
+        "Eventos":  3,
+        "ExitCode":  0,
+        "Resposta":  "OK"
+    },
+    {
+        "Cenario":  "Projeto atual",
+        "Execucao":  1,
+        "PrimeiroTexto_s":  1.55,
+        "TempoTotal_s":  1.66,
+        "Eventos":  3,
+        "ExitCode":  0,
+        "Resposta":  "OK"
+    },
+    {
+        "Cenario":  "Diretorio vazio",
+        "Execucao":  2,
+        "PrimeiroTexto_s":  2.09,
+        "TempoTotal_s":  2.11,
+        "Eventos":  3,
+        "ExitCode":  0,
+        "Resposta":  "OK"
+    },
+    {
+        "Cenario":  "Projeto atual",
+        "Execucao":  2,
+        "PrimeiroTexto_s":  2.87,
+        "TempoTotal_s":  2.96,
+        "Eventos":  3,
+        "ExitCode":  0,
+        "Resposta":  "OK"
+    }
+]
